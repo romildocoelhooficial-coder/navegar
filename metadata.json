@@ -1,0 +1,6 @@
+{
+  "name": "VeloceNav",
+  "description": "Navegador GPS PWA online e offline com comando de voz em português, Maps Grounding e interface adaptativa para celular e telas multimídia estilo Tesla.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

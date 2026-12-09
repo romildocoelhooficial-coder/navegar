@@ -1,0 +1,9 @@
+{
+  "aiProvider": "gemini",
+  "aiModel": "gemini-4-hydrogen",
+  "autoFallbackToGemini": true,
+  "enableMapsGrounding": true,
+  "mapProvider": "carto",
+  "routingEngine": "osrm",
+  "defaultZoom": 15
+}
