@@ -46,17 +46,22 @@ export interface ComputedRoute {
 export interface OfflineRegionPack {
   id: string;
   name: string;
+  subtitle?: string;
   lat: number;
   lng: number;
   radiusKm: number;
   tileCount: number;
+  sizeBytes?: number;
   downloadedAt: number;
+  includesBothThemes?: boolean;
+  mapProvider?: string;
 }
 
 export type VoiceAction =
   | 'navigate'
   | 'search'
   | 'start_route'
+  | 'start_moving'
   | 'stop_route'
   | 'mute'
   | 'unmute'

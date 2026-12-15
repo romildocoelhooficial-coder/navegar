@@ -43,6 +43,7 @@ import {
   buildOfflineFallbackRoute,
   findCachedRouteForDestination,
   getAllCachedPlaces,
+  getOfflineRegionPacks,
   savePlacesToOfflineCache,
   saveRouteToOfflineCache,
   searchOfflinePlaces,
@@ -198,7 +199,16 @@ interface SpeechRecognitionLike {
 }
 
 export default function App() {
-  const isOnline = useOnlineStatus();
+  const physicalOnline = useOnlineStatus();
+  const [forceOfflineMode, setForceOfflineMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('velocenav-force-offline') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const isOnline = physicalOnline && !forceOfflineMode;
+  const [hasSaoPauloPack, setHasSaoPauloPack] = useState<boolean>(false);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -248,10 +258,15 @@ export default function App() {
   const [isRouting, setIsRouting] = useState<boolean>(false);
   const [isNavigating, setIsNavigating] = useState<boolean>(false);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
+  const [motionSpeed, setMotionSpeed] = useState<1 | 2 | 4>(1);
   const [currentStepIdx, setCurrentStepIdx] = useState<number>(0);
   const [simVertexIdx, setSimVertexIdx] = useState<number>(0);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [showStepsList, setShowStepsList] = useState<boolean>(false);
+
+  const cycleMotionSpeed = useCallback(() => {
+    setMotionSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1));
+  }, []);
 
   // Voice Recognition State
   const [isListening, setIsListening] = useState<boolean>(false);
@@ -297,16 +312,35 @@ export default function App() {
   }, [displayMode]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('velocenav-force-offline', String(forceOfflineMode));
+    } catch {
+      // Ignore
+    }
+  }, [forceOfflineMode]);
+
+  useEffect(() => {
     const onResize = () => setIsDesktopWidth(window.innerWidth >= 1024);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Load initial offline cached places & server Admin Config
+  const refreshOfflineStatus = useCallback(async () => {
+    const [allPlaces, packs] = await Promise.all([
+      getAllCachedPlaces(),
+      getOfflineRegionPacks(),
+    ]);
+    setSavedPlaces(allPlaces);
+    setHasSaoPauloPack(
+      packs.some((p) => p.id.startsWith('sp-') || p.name.toLowerCase().includes('são paulo'))
+    );
+  }, []);
+
+  // Load initial offline cached places, region packs & server Admin Config
   useEffect(() => {
-    getAllCachedPlaces().then(setSavedPlaces);
-    if (navigator.onLine) {
-      fetch('/api/admin/config')
+    void refreshOfflineStatus();
+    if (isOnline && navigator.onLine) {
+      fetch('/api/admin/config', { signal: AbortSignal.timeout(4000) })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data?.config) {
@@ -322,7 +356,7 @@ export default function App() {
         })
         .catch(() => {});
     }
-  }, []);
+  }, [isOnline, refreshOfflineStatus]);
 
   const handleSaveAdminConfig = useCallback(async (next: AdminConfig) => {
     setIsSavingAdmin(true);
@@ -333,11 +367,12 @@ export default function App() {
       // Ignore
     }
     try {
-      if (navigator.onLine) {
+      if (isOnline && navigator.onLine) {
         const res = await fetch('/api/admin/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(next),
+          signal: AbortSignal.timeout(5000),
         });
         if (res.ok) {
           const data = await res.json();
@@ -346,10 +381,12 @@ export default function App() {
           if (Array.isArray(data?.mapProviders)) setMapProviders(data.mapProviders);
         }
       }
+    } catch {
+      // Saved locally in localStorage for offline usage
     } finally {
       setIsSavingAdmin(false);
     }
-  }, []);
+  }, [isOnline]);
 
   // Optional real device battery status
   useEffect(() => {
@@ -438,7 +475,7 @@ export default function App() {
     }
   }, [vehiclePos, isNavigating, isSimulating, activeRoute, currentStepIdx, isMuted]);
 
-  // Live Driving Simulation Loop
+  // Live Vehicle-in-Motion Driving Loop
   useEffect(() => {
     if (!isSimulating || !activeRoute || activeRoute.geometry.length < 2) return;
 
@@ -457,7 +494,8 @@ export default function App() {
           return prev;
         }
 
-        const stepAdvance = Math.max(1, Math.floor(geom.length / 75));
+        const baseStep = Math.max(1, Math.round(geom.length / 180));
+        const stepAdvance = Math.max(1, baseStep * motionSpeed);
         const nextV = Math.min(geom.length - 1, prev + stepAdvance);
         const curPt = geom[prev];
         const nextPt = geom[nextV];
@@ -465,7 +503,10 @@ export default function App() {
         const segBearing = bearingDegrees(curPt[0], curPt[1], nextPt[0], nextPt[1]);
         setHeading(segBearing);
         setVehiclePos({ lat: nextPt[0], lng: nextPt[1] });
-        setSpeedKmh(44 + Math.round(Math.sin(nextV * 0.4) * 12));
+
+        const cruiseBase = motionSpeed === 1 ? 52 : motionSpeed === 2 ? 78 : 104;
+        const ramp = nextV < 4 ? (nextV + 1) / 4 : 1;
+        setSpeedKmh(Math.round((cruiseBase + Math.sin(nextV * 0.35) * 9) * ramp));
 
         // Match closest upcoming step along route
         let matchedIdx = currentStepIdx;
@@ -494,13 +535,13 @@ export default function App() {
 
         return nextV;
       });
-    }, 550);
+    }, 350);
 
     return () => window.clearInterval(timer);
-  }, [isSimulating, activeRoute, currentStepIdx, isMuted]);
+  }, [isSimulating, activeRoute, currentStepIdx, isMuted, motionSpeed]);
 
   const computeRouteToPlace = useCallback(
-    async (place: PlaceResult, autoStartNavigation = false) => {
+    async (place: PlaceResult, autoStartNavigation = false, autoStartMotion = false) => {
       setSelectedPlace(place);
       setIsRouting(true);
       setSearchError(null);
@@ -519,6 +560,7 @@ export default function App() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ origin, destination: { lat: place.lat, lng: place.lng } }),
+            signal: AbortSignal.timeout(6500),
           });
           if (res.ok) {
             const data = (await res.json()) as {
@@ -559,6 +601,10 @@ export default function App() {
         if (autoStartNavigation) {
           setIsNavigating(true);
           setFollowVehicle(true);
+          if (autoStartMotion) {
+            setRecenterSignal((s) => s + 1);
+            setIsSimulating(true);
+          }
           const firstStep = route.steps[0]?.instruction || `Siga em direção a ${place.name}`;
           speakPortuguese(
             `Rota traçada para ${place.name}. ${formatDistancePt(route.distanceMeters)}, tempo estimado ${formatDurationPt(route.durationSeconds)}. ${firstStep}`,
@@ -574,6 +620,10 @@ export default function App() {
         if (autoStartNavigation) {
           setIsNavigating(true);
           setFollowVehicle(true);
+          if (autoStartMotion) {
+            setRecenterSignal((s) => s + 1);
+            setIsSimulating(true);
+          }
           speakPortuguese(
             `Modo offline. Rota traçada para ${place.name}. ${fallback.steps[0]?.instruction || ''}`,
             isMuted,
@@ -610,6 +660,7 @@ export default function App() {
               aiProvider: adminConfig.aiProvider,
               aiModel: adminConfig.aiModel,
             }),
+            signal: AbortSignal.timeout(8500),
           });
           const data = (await res.json()) as {
             places?: PlaceResult[];
@@ -703,19 +754,38 @@ export default function App() {
     stopSpeaking();
   }, []);
 
-  const handleStartNavigation = useCallback(() => {
-    if (!activeRoute) return;
-    announcedStepsRef.current.clear();
-    setIsNavigating(true);
-    setFollowVehicle(true);
-    setRecenterSignal((s) => s + 1);
-    const first = activeRoute.steps[0]?.instruction || `Siga para ${activeRoute.destination.name}`;
-    speakPortuguese(
-      `Navegação iniciada para ${activeRoute.destination.name}. ${first}`,
-      isMuted,
-      true
-    );
-  }, [activeRoute, isMuted]);
+  const handleStartNavigation = useCallback(
+    (withMotion = false) => {
+      if (!activeRoute) return;
+      announcedStepsRef.current.clear();
+      setIsNavigating(true);
+      setFollowVehicle(true);
+      setRecenterSignal((s) => s + 1);
+      if (withMotion) {
+        if (activeRoute.geometry.length > 0) {
+          const [startLat, startLng] = activeRoute.geometry[0];
+          setVehiclePos({ lat: startLat, lng: startLng });
+          if (activeRoute.geometry.length > 1) {
+            const [nextLat, nextLng] = activeRoute.geometry[1];
+            setHeading(bearingDegrees(startLat, startLng, nextLat, nextLng));
+          }
+        }
+        setSimVertexIdx(0);
+        setCurrentStepIdx(0);
+        setIsSimulating(true);
+      }
+      const first =
+        activeRoute.steps[0]?.instruction || `Siga para ${activeRoute.destination.name}`;
+      speakPortuguese(
+        withMotion
+          ? `Navegação iniciada com o veículo em movimento para ${activeRoute.destination.name}. ${first}`
+          : `Navegação iniciada para ${activeRoute.destination.name}. ${first}`,
+        isMuted,
+        true
+      );
+    },
+    [activeRoute, isMuted]
+  );
 
   const showVoiceBannerTimed = useCallback((message: string, durationMs = 5500) => {
     setVoiceBanner(message);
@@ -748,6 +818,7 @@ export default function App() {
               aiProvider: adminConfig.aiProvider,
               aiModel: adminConfig.aiModel,
             }),
+            signal: AbortSignal.timeout(4500),
           });
           if (res.ok) {
             const remoteIntent = await res.json();
@@ -802,19 +873,19 @@ export default function App() {
             speakPortuguese('Nenhuma rota ativa no momento.', isMuted, true);
           }
           break;
+        case 'start_moving':
         case 'simulate':
           if (activeRoute) {
-            setIsNavigating(true);
-            setIsSimulating(true);
-            setFollowVehicle(true);
-            speakPortuguese('Iniciando simulação do trajeto.', isMuted, true);
+            handleStartNavigation(true);
+          } else if (selectedPlace) {
+            await computeRouteToPlace(selectedPlace, true, true);
           } else {
-            speakPortuguese('Trace uma rota antes de simular.', isMuted, true);
+            speakPortuguese('Trace uma rota antes de iniciar em movimento.', isMuted, true);
           }
           break;
         case 'start_route':
           if (activeRoute) {
-            handleStartNavigation();
+            handleStartNavigation(false);
           } else if (selectedPlace) {
             await computeRouteToPlace(selectedPlace, true);
           } else {
@@ -995,6 +1066,8 @@ export default function App() {
             isDark={isDark}
             batteryPct={batteryPct}
             savedPlaces={savedPlaces}
+            motionSpeed={motionSpeed}
+            onCycleMotionSpeed={cycleMotionSpeed}
             onToggleMute={() => {
               setIsMuted((m) => {
                 if (!m) stopSpeaking();
@@ -1004,7 +1077,10 @@ export default function App() {
             onToggleTheme={() => setIsDark((d) => !d)}
             onToggleSimulate={() => {
               if (!activeRoute) return;
-              if (!isNavigating) setIsNavigating(true);
+              if (!isNavigating) {
+                handleStartNavigation(true);
+                return;
+              }
               setIsSimulating((s) => !s);
               setFollowVehicle(true);
             }}
@@ -1097,13 +1173,30 @@ export default function App() {
               </button>
             </form>
 
-            {/* Right Top Controls: PWA Install, Connectivity Badge, Mobile Offline/Theme triggers */}
+            {/* Right Top Controls: PWA Install, Connectivity Badge, Offline Map Trigger, Mobile triggers */}
             <div className="pointer-events-auto flex items-center gap-2 shrink-0">
               {!isOnline && (
-                <div className="h-11 px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shadow-md whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => setOfflineModalOpen(true)}
+                  className="h-11 px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shadow-md whitespace-nowrap"
+                >
                   <WifiOff className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Modo Offline</span>
-                </div>
+                  <span className="hidden sm:inline">
+                    {forceOfflineMode ? '100% Offline' : 'Modo Offline'}
+                  </span>
+                </button>
+              )}
+
+              {showTeslaLayout && !hasSaoPauloPack && (
+                <button
+                  type="button"
+                  onClick={() => setOfflineModalOpen(true)}
+                  className="h-11 px-3.5 rounded-xl bg-white/95 dark:bg-[#131926]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1E2738] flex items-center gap-2 shadow-md whitespace-nowrap"
+                >
+                  <HardDriveDownload className="w-4 h-4 text-emerald-500" />
+                  <span>Baixar Mapa SP</span>
+                </button>
               )}
 
               <PWAInstallButton />
@@ -1121,10 +1214,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setOfflineModalOpen(true)}
-                    aria-label="Mapas offline e exibição"
-                    className="w-11 h-11 rounded-xl bg-white/95 dark:bg-[#131926]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 flex items-center justify-center shadow-md"
+                    aria-label="Mapas offline de São Paulo e exibição"
+                    className="relative w-11 h-11 rounded-xl bg-white/95 dark:bg-[#131926]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 flex items-center justify-center shadow-md"
                   >
                     <HardDriveDownload className="w-4 h-4 text-emerald-500" />
+                    {!hasSaoPauloPack && (
+                      <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#2F80FF]" />
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1416,16 +1512,26 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setIsSimulating((s) => !s)}
-                    aria-label={isSimulating ? 'Pausar simulação' : 'Simular trajeto'}
-                    className={`h-11 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 ${
+                    aria-label={isSimulating ? 'Pausar movimento' : 'Mover veículo na rota'}
+                    className={`h-11 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
                       isSimulating
                         ? 'bg-amber-500 text-slate-950'
-                        : 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                        : 'bg-emerald-600 text-white'
                     }`}
                   >
                     {isSimulating ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    <span>{isSimulating ? 'Pausar' : 'Simular'}</span>
+                    <span>{isSimulating ? 'Pausar' : 'Mover'}</span>
                   </button>
+                  {isSimulating && (
+                    <button
+                      type="button"
+                      onClick={cycleMotionSpeed}
+                      aria-label="Alterar velocidade do movimento"
+                      className="h-11 px-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-mono-tabular text-xs font-bold whitespace-nowrap"
+                    >
+                      {motionSpeed}x
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleStopRoute}
@@ -1557,29 +1663,19 @@ export default function App() {
                       <>
                         <button
                           type="button"
-                          onClick={handleStartNavigation}
-                          className="flex-1 h-12 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                          onClick={() => handleStartNavigation(true)}
+                          className="flex-1 h-12 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                         >
-                          <Navigation className="w-4 h-4" />
-                          <span>Iniciar Navegação</span>
+                          <Play className="w-4 h-4 shrink-0" />
+                          <span>Navegar em Movimento</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            announcedStepsRef.current.clear();
-                            setIsNavigating(true);
-                            setIsSimulating(true);
-                            setFollowVehicle(true);
-                            speakPortuguese(
-                              `Iniciando simulação para ${activeRoute.destination.name}. ${activeRoute.steps[0]?.instruction || ''}`,
-                              isMuted,
-                              true
-                            );
-                          }}
-                          className="h-12 px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                          onClick={() => handleStartNavigation(false)}
+                          className="h-12 px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                         >
-                          <Play className="w-4 h-4" />
-                          <span>Simular</span>
+                          <Navigation className="w-4 h-4 shrink-0" />
+                          <span>GPS Real</span>
                         </button>
                       </>
                     ) : (
@@ -1607,9 +1703,15 @@ export default function App() {
         currentPos={vehiclePos}
         isDark={isDark}
         isOnline={isOnline}
+        hasPhysicalNetwork={physicalOnline}
+        forceOfflineMode={forceOfflineMode}
+        onToggleForceOffline={setForceOfflineMode}
         mapProvider={adminConfig.mapProvider}
         displayMode={displayMode}
         onChangeDisplayMode={setDisplayMode}
+        onOfflineDataUpdated={() => {
+          void refreshOfflineStatus();
+        }}
       />
 
       <AdminPanelModal

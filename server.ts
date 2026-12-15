@@ -829,6 +829,45 @@ async function startServer() {
     }
   });
 
+  const ALLOWED_TILE_HOSTS =
+    /^([a-d]\.basemaps\.cartocdn\.com|[a-c]\.tile\.openstreetmap\.org|server\.arcgisonline\.com|[a-c]\.tile\.opentopomap\.org)$/;
+
+  app.get('/api/tile-proxy', async (req, res) => {
+    try {
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+      if (!rawUrl) {
+        res.status(400).send('Missing url');
+        return;
+      }
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' || !ALLOWED_TILE_HOSTS.test(parsed.hostname)) {
+        res.status(403).send('Disallowed tile host');
+        return;
+      }
+      const upstream = await fetch(parsed.toString(), {
+        headers: {
+          'User-Agent': 'VeloceNav-PWA/1.0 (+https://velocenav.app)',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).send('Tile upstream error');
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'image/png';
+      if (!contentType.startsWith('image/')) {
+        res.status(415).send('Invalid tile media type');
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=2592000');
+      res.send(buf);
+    } catch {
+      res.status(502).send('Tile fetch failed');
+    }
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

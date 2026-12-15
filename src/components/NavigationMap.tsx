@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import type { ComputedRoute, MapProviderId, PlaceResult } from '../types/navigation';
 import { getCachedTileBlob, getTileKeyAndUrl, putCachedTileBlob } from '../lib/offlineDb';
+import { getSaoPauloVectorPolylines } from '../lib/spOfflineData';
 
 interface NavigationMapProps {
   vehiclePos: { lat: number; lng: number };
@@ -30,7 +31,7 @@ function drawOfflineGridTile(
   ctx.fillStyle = isDark ? '#0B0E14' : '#EEF2F7';
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.09)' : 'rgba(15, 23, 42, 0.08)';
+  ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.07)';
   ctx.lineWidth = 1;
 
   const step = 64;
@@ -46,12 +47,61 @@ function drawOfflineGridTile(
     ctx.stroke();
   }
 
-  ctx.strokeStyle = isDark ? 'rgba(47, 128, 255, 0.16)' : 'rgba(29, 99, 237, 0.14)';
+  ctx.strokeStyle = isDark ? 'rgba(47, 128, 255, 0.14)' : 'rgba(29, 99, 237, 0.12)';
   ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
 
-  ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(71, 85, 105, 0.38)';
+  ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(71, 85, 105, 0.32)';
   ctx.font = '10px "JetBrains Mono", monospace';
   ctx.fillText(`${label} Z${coords.z}`, 10, 18);
+}
+
+async function findAnyCachedTileBlob(
+  provider: MapProviderId,
+  dark: boolean,
+  z: number,
+  x: number,
+  y: number
+): Promise<Blob | null> {
+  const candidates: Array<{ p: string; d: boolean }> = [{ p: provider, d: dark }];
+  if (provider === 'carto') {
+    candidates.push({ p: 'carto', d: !dark });
+  } else if (provider !== 'offline-vector') {
+    candidates.push({ p: 'carto', d: dark }, { p: 'carto', d: !dark }, { p: 'osm', d: dark });
+  } else {
+    candidates.push({ p: 'carto', d: dark }, { p: 'carto', d: !dark });
+  }
+
+  for (const cand of candidates) {
+    const { key } = getTileKeyAndUrl(cand.p, cand.d, z, x, y);
+    const blob = await getCachedTileBlob(key);
+    if (blob && blob.size > 0) return blob;
+  }
+  return null;
+}
+
+async function findCachedTileOrParent(
+  provider: MapProviderId,
+  dark: boolean,
+  z: number,
+  x: number,
+  y: number
+): Promise<{ blob: Blob; pz: number; px: number; py: number } | null> {
+  const exact = await findAnyCachedTileBlob(provider, dark, z, x, y);
+  if (exact) {
+    return { blob: exact, pz: z, px: x, py: y };
+  }
+
+  const minZoom = Math.max(7, z - 6);
+  for (let pz = z - 1; pz >= minZoom; pz--) {
+    const scale = Math.pow(2, z - pz);
+    const px = Math.floor(x / scale);
+    const py = Math.floor(y / scale);
+    const parentBlob = await findAnyCachedTileBlob(provider, dark, pz, px, py);
+    if (parentBlob) {
+      return { blob: parentBlob, pz, px, py };
+    }
+  }
+  return null;
 }
 
 export const NavigationMap: React.FC<NavigationMapProps> = ({
@@ -73,6 +123,7 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.GridLayer | null>(null);
+  const vectorRoadsLayerRef = useRef<L.LayerGroup | null>(null);
   const vehicleMarkerRef = useRef<L.Marker | null>(null);
   const placesLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
@@ -120,17 +171,22 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
           provider === 'offline-vector' ? 'VETOR' : 'OFFLINE'
         );
 
-        if (!url) {
-          done(undefined, tile);
-          return tile;
-        }
-
-        const drawBlob = (blob: Blob) => {
+        const drawCroppedBlob = (blob: Blob, pz: number, px: number, py: number) => {
           const objUrl = URL.createObjectURL(blob);
           const img = new Image();
           img.onload = () => {
             ctx.clearRect(0, 0, size.x, size.y);
-            ctx.drawImage(img, 0, 0, size.x, size.y);
+            if (pz === coords.z) {
+              ctx.drawImage(img, 0, 0, size.x, size.y);
+            } else {
+              const scale = Math.pow(2, coords.z - pz);
+              const subX = coords.x - px * scale;
+              const subY = coords.y - py * scale;
+              const sw = img.naturalWidth / scale;
+              const sh = img.naturalHeight / scale;
+              ctx.imageSmoothingEnabled = true;
+              ctx.drawImage(img, subX * sw, subY * sh, sw, sh, 0, 0, size.x, size.y);
+            }
             URL.revokeObjectURL(objUrl);
             done(undefined, tile);
           };
@@ -141,28 +197,49 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
           img.src = objUrl;
         };
 
+        if (!url || provider === 'offline-vector') {
+          done(undefined, tile);
+          return tile;
+        }
+
+        const canUseNetwork = isOnlineRef.current && navigator.onLine;
+
         getCachedTileBlob(key)
-          .then(async (cached) => {
-            if (cached) {
-              drawBlob(cached);
+          .then(async (exactCached) => {
+            if (exactCached && exactCached.size > 0) {
+              drawCroppedBlob(exactCached, coords.z, coords.x, coords.y);
               return;
             }
-            if (!isOnlineRef.current && !navigator.onLine) {
-              done(undefined, tile);
-              return;
-            }
-            try {
-              const res = await fetch(url, { mode: 'cors' });
-              if (!res.ok) {
-                done(undefined, tile);
-                return;
+
+            if (canUseNetwork) {
+              try {
+                const res = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(5500) });
+                if (res.ok) {
+                  const blob = await res.blob();
+                  if (blob.size > 0) {
+                    void putCachedTileBlob(key, blob);
+                    drawCroppedBlob(blob, coords.z, coords.x, coords.y);
+                    return;
+                  }
+                }
+              } catch {
+                // Fall back to cached parent/alternate tiles
               }
-              const blob = await res.blob();
-              putCachedTileBlob(key, blob);
-              drawBlob(blob);
-            } catch {
-              done(undefined, tile);
             }
+
+            const fallback = await findCachedTileOrParent(
+              provider,
+              dark,
+              coords.z,
+              coords.x,
+              coords.y
+            );
+            if (fallback) {
+              drawCroppedBlob(fallback.blob, fallback.pz, fallback.px, fallback.py);
+              return;
+            }
+
+            done(undefined, tile);
           })
           .catch(() => {
             done(undefined, tile);
@@ -180,6 +257,9 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     });
     tileLayer.addTo(map);
     tileLayerRef.current = tileLayer;
+
+    const vectorRoadsLayer = L.layerGroup().addTo(map);
+    vectorRoadsLayerRef.current = vectorRoadsLayer;
 
     const routeLayer = L.layerGroup().addTo(map);
     routeLayerRef.current = routeLayer;
@@ -205,9 +285,26 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     };
   }, []);
 
-  // Redraw tiles when Dark/Light theme, map provider, or online status changes
+  // Redraw tiles & São Paulo offline arterial vector skeleton when theme, provider, or connectivity changes
   useEffect(() => {
     tileLayerRef.current?.redraw();
+
+    const vectorLayer = vectorRoadsLayerRef.current;
+    if (!vectorLayer) return;
+    vectorLayer.clearLayers();
+
+    if (mapProvider === 'offline-vector' || !isOnline) {
+      const roadColor = isDark ? 'rgba(56, 189, 248, 0.34)' : 'rgba(29, 99, 237, 0.28)';
+      const lines = getSaoPauloVectorPolylines();
+      for (const seg of lines) {
+        L.polyline(seg, {
+          color: roadColor,
+          weight: mapProvider === 'offline-vector' ? 3 : 2,
+          opacity: mapProvider === 'offline-vector' ? 0.75 : 0.45,
+          interactive: false,
+        }).addTo(vectorLayer);
+      }
+    }
   }, [isDark, isOnline, mapProvider]);
 
   // Update vehicle marker & follow

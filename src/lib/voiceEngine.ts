@@ -160,11 +160,18 @@ export function parseOfflineVoiceIntent(transcript: string): VoiceIntentResult {
       spokenReply: '',
     };
   }
+  if (/(iniciar|comecar|navegar).*(em\s*movimento|veiculo\s*em\s*movimento)/.test(lower)) {
+    return {
+      action: 'start_moving',
+      destinationQuery: '',
+      spokenReply: 'Iniciando navegação com o veículo em movimento.',
+    };
+  }
   if (/(simular|demonstrar)\s*(trajeto|rota|direcao)?/.test(lower)) {
     return {
       action: 'simulate',
       destinationQuery: '',
-      spokenReply: 'Iniciando simulação do trajeto.',
+      spokenReply: 'Iniciando navegação com o veículo em movimento.',
     };
   }
   if (/^(iniciar|comecar)\s*(navegacao|rota|trajeto)?$/.test(lower)) {

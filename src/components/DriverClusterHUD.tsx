@@ -34,6 +34,8 @@ interface DriverClusterHUDProps {
   isDark: boolean;
   batteryPct: number | null;
   savedPlaces: PlaceResult[];
+  motionSpeed: 1 | 2 | 4;
+  onCycleMotionSpeed: () => void;
   onToggleMute: () => void;
   onToggleTheme: () => void;
   onToggleSimulate: () => void;
@@ -57,6 +59,8 @@ export const DriverClusterHUD: React.FC<DriverClusterHUDProps> = ({
   isDark,
   batteryPct,
   savedPlaces,
+  motionSpeed,
+  onCycleMotionSpeed,
   onToggleMute,
   onToggleTheme,
   onToggleSimulate,
@@ -285,19 +289,33 @@ export const DriverClusterHUD: React.FC<DriverClusterHUDProps> = ({
               <button
                 type="button"
                 onClick={onToggleSimulate}
-                className={`flex-1 h-11 rounded-xl font-medium text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`flex-1 h-11 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                   isSimulating
                     ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                    : 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 hover:opacity-90'
+                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
                 }`}
               >
                 {isSimulating ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                {isSimulating ? 'Pausar Simulação' : 'Simular Trajeto'}
+                {isSimulating
+                  ? 'Pausar Movimento'
+                  : isNavigating
+                    ? 'Mover Veículo'
+                    : 'Iniciar em Movimento'}
               </button>
+              {isSimulating && (
+                <button
+                  type="button"
+                  onClick={onCycleMotionSpeed}
+                  aria-label="Alterar ritmo do movimento"
+                  className="h-11 px-2.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-mono-tabular text-xs font-bold whitespace-nowrap"
+                >
+                  {motionSpeed}x
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onStopRoute}
-                className="h-11 px-4 rounded-xl border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+                className="h-11 px-3.5 rounded-xl border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
               >
                 Encerrar
               </button>

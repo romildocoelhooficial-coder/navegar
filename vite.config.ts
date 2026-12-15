@@ -46,8 +46,44 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
+            {
+              urlPattern: ({ sameOrigin, url }) => sameOrigin && !url.pathname.startsWith('/api/'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'velocenav-app-shell-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname === '/api/admin/config',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'velocenav-admin-config-cache',
+                networkTimeoutSeconds: 2,
+                expiration: {
+                  maxEntries: 5,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -82,8 +118,8 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'map-tiles-carto-cache',
                 expiration: {
-                  maxEntries: 2000,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  maxEntries: 4000,
+                  maxAgeSeconds: 60 * 60 * 24 * 60,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
@@ -96,8 +132,8 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'map-tiles-osm-cache',
                 expiration: {
-                  maxEntries: 1500,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  maxEntries: 2500,
+                  maxAgeSeconds: 60 * 60 * 24 * 60,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
@@ -110,8 +146,8 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'map-tiles-satellite-cache',
                 expiration: {
-                  maxEntries: 1000,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  maxEntries: 1500,
+                  maxAgeSeconds: 60 * 60 * 24 * 60,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
@@ -124,8 +160,8 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'map-tiles-terrain-cache',
                 expiration: {
-                  maxEntries: 1000,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  maxEntries: 1500,
+                  maxAgeSeconds: 60 * 60 * 24 * 60,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
