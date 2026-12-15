@@ -1,5 +1,6 @@
 import type { ComputedRoute, PlaceResult, RouteStep } from '../types/navigation';
 import { bearingDegrees, haversineMeters } from './voiceEngine';
+import { SP_EMBEDDED_ROAD_EDGES } from './spRoadGeometries';
 
 export const SEED_OFFLINE_PLACES: PlaceResult[] = [
   // São Paulo — Marcos, Avenidas e Parques Principais
@@ -695,192 +696,55 @@ export const SEED_OFFLINE_PLACES: PlaceResult[] = [
   },
 ];
 
-interface RoadNode {
-  id: string;
-  lat: number;
-  lng: number;
+interface GraphEdge {
+  to: string;
+  weight: number;
+  street: string;
+  path: Array<[number, number]>;
 }
 
-interface RoadEdgeSpec {
-  from: string;
-  to: string;
+interface RoadSnap {
+  edgeIndex: number;
+  segIndex: number;
+  point: [number, number];
+  distFromTarget: number;
   street: string;
 }
 
-const SP_ROAD_NODES: RoadNode[] = [
-  // Eixo Paulista / Consolação / Rebouças
-  { id: 'paulista_consolacao', lat: -23.5559, lng: -46.6621 },
-  { id: 'paulista_masp', lat: -23.5614, lng: -46.6559 },
-  { id: 'paulista_paraiso', lat: -23.5707, lng: -46.6448 },
-  { id: 'consolacao_centro', lat: -23.5478, lng: -46.6476 },
-  { id: 'reboucas_brasil', lat: -23.5653, lng: -46.6749 },
-  { id: 'reboucas_pinheiros', lat: -23.5719, lng: -46.6939 },
-  // Centro / Norte / Leste
-  { id: 'se_centro', lat: -23.5503, lng: -46.6342 },
-  { id: 'luz', lat: -23.535, lng: -46.6352 },
-  { id: 'tiete_cruzeiro', lat: -23.5162, lng: -46.6251 },
-  { id: 'santana_norte', lat: -23.5017, lng: -46.6258 },
-  { id: 'tiete_anhembi', lat: -23.5186, lng: -46.6445 },
-  { id: 'tiete_barra_funda', lat: -23.5222, lng: -46.6675 },
-  { id: 'tiete_lapa', lat: -23.5136, lng: -46.7018 },
-  { id: 'cblol_marginal_oeste', lat: -23.5239, lng: -46.7405 },
-  { id: 'tiete_vila_maria', lat: -23.521, lng: -46.5882 },
-  { id: 'dutra_penha', lat: -23.5078, lng: -46.5446 },
-  { id: 'gru_aeroporto', lat: -23.4356, lng: -46.4731 },
-  { id: 'radial_bras', lat: -23.5468, lng: -46.6152 },
-  { id: 'radial_tatuape', lat: -23.5403, lng: -46.5764 },
-  { id: 'radial_itaquera', lat: -23.5425, lng: -46.4755 },
-  { id: 'mooca_salim', lat: -23.5612, lng: -46.5758 },
-  { id: 'estado_ipiranga', lat: -23.579, lng: -46.6122 },
-  // Eixo 23 de Maio / Rubem Berta / Washington Luís / Sul
-  { id: 'vinte3_liberdade', lat: -23.5605, lng: -46.6401 },
-  { id: 'vinte3_paraiso', lat: -23.5735, lng: -46.6435 },
-  { id: 'vinte3_ibirapuera', lat: -23.5872, lng: -46.6525 },
-  { id: 'rubem_berta_moema', lat: -23.6035, lng: -46.6559 },
-  { id: 'congonhas_wl', lat: -23.6261, lng: -46.6564 },
-  { id: 'jabaquara_sul', lat: -23.6462, lng: -46.6411 },
-  { id: 'interlagos_wl', lat: -23.6795, lng: -46.6835 },
-  { id: 'interlagos_autodromo', lat: -23.7036, lng: -46.6997 },
-  // Eixo Faria Lima / Berrini / Marginal Pinheiros / Morumbi
-  { id: 'pinheiros_marg', lat: -23.5469, lng: -46.7236 },
-  { id: 'pinheiros_butanta', lat: -23.5681, lng: -46.7024 },
-  { id: 'faria_lima_norte', lat: -23.5674, lng: -46.6939 },
-  { id: 'faria_lima_jk', lat: -23.5882, lng: -46.6819 },
-  { id: 'jk_marginal', lat: -23.5914, lng: -46.6897 },
-  { id: 'bandeirantes_ibirapuera', lat: -23.6062, lng: -46.6662 },
-  { id: 'bandeirantes_marginal', lat: -23.6088, lng: -46.6982 },
-  { id: 'berrini_morumbi', lat: -23.6228, lng: -46.6991 },
-  { id: 'morumbi_einstein', lat: -23.5997, lng: -46.7156 },
-  { id: 'santo_amaro_largo13', lat: -23.6525, lng: -46.7097 },
-  { id: 'osasco_centro', lat: -23.5325, lng: -46.7917 },
-  { id: 'abc_santo_andre', lat: -23.6639, lng: -46.5383 },
-  { id: 'abc_sao_bernardo', lat: -23.6944, lng: -46.565 },
-  // Rodovias & Cidades do Estado de São Paulo
-  { id: 'sp_jundiai', lat: -23.1864, lng: -46.8842 },
-  { id: 'sp_campinas', lat: -22.9056, lng: -47.0608 },
-  { id: 'sp_viracopos', lat: -23.0075, lng: -47.1344 },
-  { id: 'sp_piracicaba', lat: -22.7253, lng: -47.6492 },
-  { id: 'sp_sao_carlos', lat: -22.0175, lng: -47.8908 },
-  { id: 'sp_ribeirao', lat: -21.1775, lng: -47.8103 },
-  { id: 'sp_franca', lat: -20.5386, lng: -47.4008 },
-  { id: 'sp_sjrp', lat: -20.8197, lng: -49.3794 },
-  { id: 'sp_bauru', lat: -22.3147, lng: -49.0606 },
-  { id: 'sp_marilia', lat: -22.2139, lng: -49.9458 },
-  { id: 'sp_aracatuba', lat: -21.2089, lng: -50.4328 },
-  { id: 'sp_prudente', lat: -22.1256, lng: -51.3889 },
-  { id: 'sp_sorocaba', lat: -23.5017, lng: -47.4581 },
-  { id: 'sp_santos', lat: -23.9679, lng: -46.3322 },
-  { id: 'sp_praia_grande', lat: -24.0058, lng: -46.4028 },
-  { id: 'sp_sjc', lat: -23.1994, lng: -45.8869 },
-  { id: 'sp_campos_jordao', lat: -22.7186, lng: -45.5667 },
-  { id: 'sp_aparecida', lat: -22.8503, lng: -45.2336 },
-  { id: 'sp_ubatuba', lat: -23.4339, lng: -45.0711 },
-];
-
-const SP_ROAD_EDGES: RoadEdgeSpec[] = [
-  // Paulista & Consolação & Rebouças
-  { from: 'paulista_consolacao', to: 'paulista_masp', street: 'Av. Paulista' },
-  { from: 'paulista_masp', to: 'paulista_paraiso', street: 'Av. Paulista' },
-  { from: 'paulista_consolacao', to: 'consolacao_centro', street: 'R. da Consolação' },
-  { from: 'paulista_consolacao', to: 'reboucas_brasil', street: 'Av. Rebouças' },
-  { from: 'reboucas_brasil', to: 'reboucas_pinheiros', street: 'Av. Rebouças' },
-  { from: 'reboucas_pinheiros', to: 'faria_lima_norte', street: 'Av. Brig. Faria Lima' },
-  { from: 'paulista_paraiso', to: 'vinte3_paraiso', street: 'Viaduto Paraíso' },
-  { from: 'paulista_masp', to: 'vinte3_ibirapuera', street: 'Av. Brig. Luís Antônio' },
-  // Centro, Luz, Marginal Tietê
-  { from: 'consolacao_centro', to: 'se_centro', street: 'Av. Ipiranga / Viaduto do Chá' },
-  { from: 'se_centro', to: 'vinte3_liberdade', street: 'Av. da Liberdade' },
-  { from: 'se_centro', to: 'luz', street: 'Av. Tiradentes' },
-  { from: 'luz', to: 'tiete_cruzeiro', street: 'Av. Cruzeiro do Sul' },
-  { from: 'tiete_cruzeiro', to: 'santana_norte', street: 'Av. Cruzeiro do Sul' },
-  { from: 'tiete_cruzeiro', to: 'tiete_anhembi', street: 'Marginal Tietê' },
-  { from: 'tiete_anhembi', to: 'tiete_barra_funda', street: 'Marginal Tietê' },
-  { from: 'tiete_barra_funda', to: 'tiete_lapa', street: 'Marginal Tietê' },
-  { from: 'tiete_lapa', to: 'cblol_marginal_oeste', street: 'Marginal Tietê' },
-  { from: 'cblol_marginal_oeste', to: 'osasco_centro', street: 'Av. dos Autonomistas' },
-  { from: 'cblol_marginal_oeste', to: 'pinheiros_marg', street: 'Marginal Pinheiros' },
-  { from: 'tiete_barra_funda', to: 'consolacao_centro', street: 'Av. São João / Elevado' },
-  // Tietê Leste & GRU
-  { from: 'tiete_cruzeiro', to: 'tiete_vila_maria', street: 'Marginal Tietê' },
-  { from: 'tiete_vila_maria', to: 'dutra_penha', street: 'Rod. Presidente Dutra / Marginal' },
-  { from: 'dutra_penha', to: 'gru_aeroporto', street: 'Rod. Hélio Smidt (GRU)' },
-  // Zona Leste
-  { from: 'se_centro', to: 'radial_bras', street: 'Radial Leste' },
-  { from: 'radial_bras', to: 'radial_tatuape', street: 'Radial Leste' },
-  { from: 'radial_tatuape', to: 'radial_itaquera', street: 'Radial Leste' },
-  { from: 'tiete_vila_maria', to: 'radial_tatuape', street: 'Av. Salim Farah Maluf' },
-  { from: 'radial_tatuape', to: 'mooca_salim', street: 'Av. Salim Farah Maluf' },
-  { from: 'mooca_salim', to: 'estado_ipiranga', street: 'Av. das Juntas Provisórias' },
-  { from: 'radial_bras', to: 'estado_ipiranga', street: 'Av. do Estado' },
-  // Eixo 23 de Maio / Sul / ABC
-  { from: 'vinte3_liberdade', to: 'vinte3_paraiso', street: 'Av. 23 de Maio' },
-  { from: 'vinte3_paraiso', to: 'vinte3_ibirapuera', street: 'Av. 23 de Maio' },
-  { from: 'vinte3_ibirapuera', to: 'rubem_berta_moema', street: 'Av. Rubem Berta' },
-  { from: 'rubem_berta_moema', to: 'congonhas_wl', street: 'Av. Washington Luís' },
-  { from: 'congonhas_wl', to: 'jabaquara_sul', street: 'Av. Eng. Armando de Arruda Pereira' },
-  { from: 'congonhas_wl', to: 'interlagos_wl', street: 'Av. Washington Luís / Interlagos' },
-  { from: 'interlagos_wl', to: 'interlagos_autodromo', street: 'Av. Sen. Teotônio Vilela' },
-  { from: 'estado_ipiranga', to: 'abc_santo_andre', street: 'Av. dos Estados' },
-  { from: 'abc_santo_andre', to: 'abc_sao_bernardo', street: 'Av. Pereira Barreto' },
-  { from: 'jabaquara_sul', to: 'abc_sao_bernardo', street: 'Rod. dos Imigrantes / Anchieta' },
-  // Faria Lima, Berrini, Bandeirantes, Marginal Pinheiros
-  { from: 'pinheiros_marg', to: 'pinheiros_butanta', street: 'Marginal Pinheiros' },
-  { from: 'pinheiros_butanta', to: 'reboucas_pinheiros', street: 'Av. Eusébio Matoso' },
-  { from: 'pinheiros_butanta', to: 'jk_marginal', street: 'Marginal Pinheiros' },
-  { from: 'faria_lima_norte', to: 'faria_lima_jk', street: 'Av. Brig. Faria Lima' },
-  { from: 'faria_lima_jk', to: 'jk_marginal', street: 'Av. Pres. Juscelino Kubitschek' },
-  { from: 'faria_lima_jk', to: 'vinte3_ibirapuera', street: 'Av. República do Líbano / JK' },
-  { from: 'jk_marginal', to: 'bandeirantes_marginal', street: 'Marginal Pinheiros' },
-  { from: 'jk_marginal', to: 'morumbi_einstein', street: 'Av. Giovanni Gronchi / Morumbi' },
-  { from: 'morumbi_einstein', to: 'berrini_morumbi', street: 'Ponte do Morumbi' },
-  { from: 'bandeirantes_marginal', to: 'berrini_morumbi', street: 'Av. Eng. Luís Carlos Berrini' },
-  { from: 'bandeirantes_marginal', to: 'bandeirantes_ibirapuera', street: 'Av. dos Bandeirantes' },
-  { from: 'bandeirantes_ibirapuera', to: 'rubem_berta_moema', street: 'Av. dos Bandeirantes' },
-  { from: 'bandeirantes_ibirapuera', to: 'congonhas_wl', street: 'Av. Ibirapuera' },
-  { from: 'berrini_morumbi', to: 'santo_amaro_largo13', street: 'Marginal Pinheiros / Santo Amaro' },
-  { from: 'santo_amaro_largo13', to: 'interlagos_wl', street: 'Av. Atlântica / Socorro' },
-  { from: 'santo_amaro_largo13', to: 'congonhas_wl', street: 'Av. Adolfo Pinheiro / Washington Luís' },
-  // Rede Rodoviária do Estado de São Paulo
-  { from: 'tiete_lapa', to: 'sp_jundiai', street: 'Rod. dos Bandeirantes / Anhanguera' },
-  { from: 'sp_jundiai', to: 'sp_campinas', street: 'Rod. Anhanguera (SP-330)' },
-  { from: 'sp_campinas', to: 'sp_viracopos', street: 'Rod. Santos Dumont (SP-075)' },
-  { from: 'sp_campinas', to: 'sp_piracicaba', street: 'Rod. Luiz de Queiroz (SP-304)' },
-  { from: 'sp_campinas', to: 'sp_sao_carlos', street: 'Rod. Anhanguera / Washington Luís (SP-310)' },
-  { from: 'sp_sao_carlos', to: 'sp_ribeirao', street: 'Rod. Antônio Machado Sant’Anna (SP-255)' },
-  { from: 'sp_campinas', to: 'sp_ribeirao', street: 'Rod. Anhanguera (SP-330)' },
-  { from: 'sp_ribeirao', to: 'sp_franca', street: 'Rod. Cândido Portinari (SP-334)' },
-  { from: 'sp_sao_carlos', to: 'sp_sjrp', street: 'Rod. Washington Luís (SP-310)' },
-  { from: 'sp_sao_carlos', to: 'sp_bauru', street: 'Rod. Comandante João Ribeiro de Barros (SP-225)' },
-  { from: 'sp_piracicaba', to: 'sp_bauru', street: 'Rod. Marechal Rondon (SP-300)' },
-  { from: 'osasco_centro', to: 'sp_sorocaba', street: 'Rod. Castello Branco (SP-280)' },
-  { from: 'sp_sorocaba', to: 'sp_viracopos', street: 'Rod. do Açúcar / Santos Dumont' },
-  { from: 'sp_sorocaba', to: 'sp_bauru', street: 'Rod. Castello Branco / Marechal Rondon' },
-  { from: 'sp_bauru', to: 'sp_marilia', street: 'Rod. Comandante João Ribeiro de Barros (SP-294)' },
-  { from: 'sp_bauru', to: 'sp_aracatuba', street: 'Rod. Marechal Rondon (SP-300)' },
-  { from: 'sp_aracatuba', to: 'sp_sjrp', street: 'Rod. Feliciano Sales Cunha (SP-310)' },
-  { from: 'sp_marilia', to: 'sp_prudente', street: 'Rod. Assis Chateaubriand / Raposo Tavares' },
-  { from: 'abc_sao_bernardo', to: 'sp_santos', street: 'Rod. dos Imigrantes / Anchieta (SP-160)' },
-  { from: 'sp_santos', to: 'sp_praia_grande', street: 'Via Expressa Sul / Imigrantes' },
-  { from: 'gru_aeroporto', to: 'sp_sjc', street: 'Rod. Presidente Dutra / Ayrton Senna (SP-070)' },
-  { from: 'sp_campinas', to: 'sp_sjc', street: 'Rod. Dom Pedro I (SP-065)' },
-  { from: 'sp_sjc', to: 'sp_campos_jordao', street: 'Rod. Floriano Rodrigues Pinheiro (SP-123)' },
-  { from: 'sp_sjc', to: 'sp_aparecida', street: 'Rod. Presidente Dutra (BR-116)' },
-  { from: 'sp_sjc', to: 'sp_ubatuba', street: 'Rod. dos Tamoios (SP-099)' },
-];
-
-const NODE_MAP = new Map<string, RoadNode>(SP_ROAD_NODES.map((n) => [n.id, n]));
-
-const ADJACENCY = new Map<string, Array<{ to: string; weight: number; street: string }>>();
-for (const node of SP_ROAD_NODES) {
-  ADJACENCY.set(node.id, []);
+function polylineLengthMeters(pts: Array<[number, number]>): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    sum += haversineMeters(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+  }
+  return sum;
 }
-for (const edge of SP_ROAD_EDGES) {
-  const a = NODE_MAP.get(edge.from);
-  const b = NODE_MAP.get(edge.to);
-  if (!a || !b) continue;
-  const dist = haversineMeters(a.lat, a.lng, b.lat, b.lng);
-  ADJACENCY.get(edge.from)?.push({ to: edge.to, weight: dist, street: edge.street });
-  ADJACENCY.get(edge.to)?.push({ to: edge.from, weight: dist, street: edge.street });
+
+const ALL_NODE_IDS = Array.from(
+  new Set(SP_EMBEDDED_ROAD_EDGES.flatMap((e) => [e.from, e.to]))
+);
+
+const BASE_ADJACENCY = new Map<string, GraphEdge[]>();
+for (const id of ALL_NODE_IDS) {
+  BASE_ADJACENCY.set(id, []);
+}
+
+for (const edge of SP_EMBEDDED_ROAD_EDGES) {
+  const fwdPath = edge.path;
+  if (fwdPath.length < 2) continue;
+  const dist = edge.distanceMeters > 0 ? edge.distanceMeters : polylineLengthMeters(fwdPath);
+  const revPath = [...fwdPath].reverse();
+  BASE_ADJACENCY.get(edge.from)?.push({
+    to: edge.to,
+    weight: dist,
+    street: edge.street,
+    path: fwdPath,
+  });
+  BASE_ADJACENCY.get(edge.to)?.push({
+    to: edge.from,
+    weight: dist,
+    street: edge.street,
+    path: revPath,
+  });
 }
 
 export function isInsideSaoPauloMetro(lat: number, lng: number): boolean {
@@ -888,31 +752,94 @@ export function isInsideSaoPauloMetro(lat: number, lng: number): boolean {
 }
 
 export function getSaoPauloVectorPolylines(): Array<[number, number][]> {
-  const lines: Array<[number, number][]> = [];
-  for (const edge of SP_ROAD_EDGES) {
-    const a = NODE_MAP.get(edge.from);
-    const b = NODE_MAP.get(edge.to);
-    if (a && b) {
-      lines.push([
-        [a.lat, a.lng],
-        [b.lat, b.lng],
-      ]);
-    }
-  }
-  return lines;
+  return SP_EMBEDDED_ROAD_EDGES.map((e) => e.path).filter((p) => p.length >= 2);
 }
 
-function findNearestRoadNode(lat: number, lng: number): RoadNode {
-  let best = SP_ROAD_NODES[0];
-  let bestDist = Infinity;
-  for (const node of SP_ROAD_NODES) {
-    const d = haversineMeters(lat, lng, node.lat, node.lng);
-    if (d < bestDist) {
-      bestDist = d;
-      best = node;
+function projectOntoSegment(
+  pLat: number,
+  pLng: number,
+  a: [number, number],
+  b: [number, number]
+): { point: [number, number]; dist: number } {
+  const cosLat = Math.cos((pLat * Math.PI) / 180);
+  const ax = a[1] * cosLat;
+  const ay = a[0];
+  const bx = b[1] * cosLat;
+  const by = b[0];
+  const px = pLng * cosLat;
+  const py = pLat;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  const projLat = ay + t * dy;
+  const projLng = (ax + t * dx) / (cosLat || 1);
+  return {
+    point: [projLat, projLng],
+    dist: haversineMeters(pLat, pLng, projLat, projLng),
+  };
+}
+
+function findClosestRoadSnap(lat: number, lng: number): RoadSnap {
+  let best: RoadSnap = {
+    edgeIndex: 0,
+    segIndex: 0,
+    point: SP_EMBEDDED_ROAD_EDGES[0].path[0],
+    distFromTarget: Infinity,
+    street: SP_EMBEDDED_ROAD_EDGES[0].street,
+  };
+
+  for (let ei = 0; ei < SP_EMBEDDED_ROAD_EDGES.length; ei++) {
+    const path = SP_EMBEDDED_ROAD_EDGES[ei].path;
+    for (let si = 0; si < path.length - 1; si++) {
+      const proj = projectOntoSegment(lat, lng, path[si], path[si + 1]);
+      if (proj.dist < best.distFromTarget) {
+        best = {
+          edgeIndex: ei,
+          segIndex: si,
+          point: proj.point,
+          distFromTarget: proj.dist,
+          street: SP_EMBEDDED_ROAD_EDGES[ei].street,
+        };
+      }
     }
   }
   return best;
+}
+
+function dedupePush(
+  target: Array<{ lat: number; lng: number; street: string; isTurnHint?: boolean }>,
+  lat: number,
+  lng: number,
+  street: string,
+  isTurnHint = false
+) {
+  const last = target[target.length - 1];
+  if (last && haversineMeters(last.lat, last.lng, lat, lng) < 18) {
+    return;
+  }
+  target.push({ lat, lng, street, isTurnHint });
+}
+
+function appendStreetAccessLeg(
+  target: Array<{ lat: number; lng: number; street: string; isTurnHint?: boolean }>,
+  from: [number, number],
+  to: [number, number],
+  streetLabel: string
+) {
+  const dist = haversineMeters(from[0], from[1], to[0], to[1]);
+  dedupePush(target, from[0], from[1], streetLabel, true);
+  // For local street approach > 95m, follow orthogonal street-grid corner instead of an airplane diagonal
+  if (dist > 95) {
+    const dLat = Math.abs(to[0] - from[0]);
+    const dLng = Math.abs(to[1] - from[1]);
+    if (dLat > 0.00045 && dLng > 0.00045) {
+      const corner: [number, number] =
+        dLat >= dLng ? [to[0], from[1]] : [from[0], to[1]];
+      dedupePush(target, corner[0], corner[1], streetLabel, true);
+    }
+  }
+  dedupePush(target, to[0], to[1], streetLabel, true);
 }
 
 export function buildSaoPauloGraphRoute(
@@ -926,18 +853,90 @@ export function buildSaoPauloGraphRoute(
     return null;
   }
 
-  const startNode = findNearestRoadNode(origin.lat, origin.lng);
-  const endNode = findNearestRoadNode(destination.lat, destination.lng);
+  const origSnap = findClosestRoadSnap(origin.lat, origin.lng);
+  const destSnap = findClosestRoadSnap(destination.lat, destination.lng);
 
-  // Dijkstra shortest path across São Paulo arterial graph
-  const dist = new Map<string, number>();
-  const prev = new Map<string, { nodeId: string; street: string }>();
-  const unvisited = new Set<string>(SP_ROAD_NODES.map((n) => n.id));
-
-  for (const node of SP_ROAD_NODES) {
-    dist.set(node.id, Infinity);
+  // Build temporary virtual adjacency connecting __orig__ and __dest__ directly onto the closest road edges
+  const tempAdj = new Map<string, GraphEdge[]>();
+  for (const [k, list] of BASE_ADJACENCY.entries()) {
+    tempAdj.set(k, [...list]);
   }
-  dist.set(startNode.id, 0);
+  tempAdj.set('__orig__', []);
+  tempAdj.set('__dest__', []);
+
+  const addSnapConnections = (virtualId: string, snap: RoadSnap, asSource: boolean) => {
+    const edge = SP_EMBEDDED_ROAD_EDGES[snap.edgeIndex];
+    const pathToFrom: Array<[number, number]> = [
+      snap.point,
+      ...edge.path.slice(0, snap.segIndex + 1).reverse(),
+    ];
+    const pathToTo: Array<[number, number]> = [
+      snap.point,
+      ...edge.path.slice(snap.segIndex + 1),
+    ];
+
+    const wFrom = polylineLengthMeters(pathToFrom);
+    const wTo = polylineLengthMeters(pathToTo);
+
+    if (asSource) {
+      tempAdj.get(virtualId)?.push({ to: edge.from, weight: wFrom, street: edge.street, path: pathToFrom });
+      tempAdj.get(virtualId)?.push({ to: edge.to, weight: wTo, street: edge.street, path: pathToTo });
+    } else {
+      tempAdj.get(edge.from)?.push({
+        to: virtualId,
+        weight: wFrom,
+        street: edge.street,
+        path: [...pathToFrom].reverse(),
+      });
+      tempAdj.get(edge.to)?.push({
+        to: virtualId,
+        weight: wTo,
+        street: edge.street,
+        path: [...pathToTo].reverse(),
+      });
+    }
+  };
+
+  addSnapConnections('__orig__', origSnap, true);
+  addSnapConnections('__dest__', destSnap, false);
+
+  // Direct link if origin and destination snap onto the same road edge
+  if (origSnap.edgeIndex === destSnap.edgeIndex) {
+    const edge = SP_EMBEDDED_ROAD_EDGES[origSnap.edgeIndex];
+    let directSlice: Array<[number, number]>;
+    if (origSnap.segIndex < destSnap.segIndex) {
+      directSlice = [
+        origSnap.point,
+        ...edge.path.slice(origSnap.segIndex + 1, destSnap.segIndex + 1),
+        destSnap.point,
+      ];
+    } else if (origSnap.segIndex > destSnap.segIndex) {
+      directSlice = [
+        origSnap.point,
+        ...edge.path.slice(destSnap.segIndex + 1, origSnap.segIndex + 1).reverse(),
+        destSnap.point,
+      ];
+    } else {
+      directSlice = [origSnap.point, destSnap.point];
+    }
+    tempAdj.get('__orig__')?.push({
+      to: '__dest__',
+      weight: polylineLengthMeters(directSlice),
+      street: edge.street,
+      path: directSlice,
+    });
+  }
+
+  // Dijkstra shortest path across snapped São Paulo curved road graph
+  const allNodes = Array.from(tempAdj.keys());
+  const dist = new Map<string, number>();
+  const prev = new Map<string, { nodeId: string; edge: GraphEdge }>();
+  const unvisited = new Set<string>(allNodes);
+
+  for (const id of allNodes) {
+    dist.set(id, Infinity);
+  }
+  dist.set('__orig__', 0);
 
   while (unvisited.size > 0) {
     let currentId: string | null = null;
@@ -949,126 +948,148 @@ export function buildSaoPauloGraphRoute(
         currentId = id;
       }
     }
-    if (!currentId || smallest === Infinity || currentId === endNode.id) break;
+    if (!currentId || smallest === Infinity || currentId === '__dest__') break;
     unvisited.delete(currentId);
 
-    for (const neighbor of ADJACENCY.get(currentId) || []) {
+    for (const neighbor of tempAdj.get(currentId) || []) {
       if (!unvisited.has(neighbor.to)) continue;
       const alt = smallest + neighbor.weight;
       if (alt < (dist.get(neighbor.to) ?? Infinity)) {
         dist.set(neighbor.to, alt);
-        prev.set(neighbor.to, { nodeId: currentId, street: neighbor.street });
+        prev.set(neighbor.to, { nodeId: currentId, edge: neighbor });
       }
     }
   }
 
-  const pathNodes: Array<{ node: RoadNode; viaStreet: string }> = [];
-  let cursor = endNode.id;
-  while (cursor !== startNode.id) {
+  const chosenEdges: GraphEdge[] = [];
+  let cursor = '__dest__';
+  while (cursor !== '__orig__') {
     const step = prev.get(cursor);
-    const node = NODE_MAP.get(cursor);
-    if (!step || !node) break;
-    pathNodes.unshift({ node, viaStreet: step.street });
+    if (!step) break;
+    chosenEdges.unshift(step.edge);
     cursor = step.nodeId;
   }
-  pathNodes.unshift({
-    node: startNode,
-    viaStreet: pathNodes[0]?.viaStreet || 'Via de Acesso Local',
-  });
 
-  // Assemble full coordinate polyline from origin -> road graph -> destination
-  const rawPoints: Array<{ lat: number; lng: number; street: string }> = [
-    { lat: origin.lat, lng: origin.lng, street: 'Saída Local' },
-  ];
-  for (const item of pathNodes) {
-    const last = rawPoints[rawPoints.length - 1];
-    if (haversineMeters(last.lat, last.lng, item.node.lat, item.node.lng) > 60) {
-      rawPoints.push({ lat: item.node.lat, lng: item.node.lng, street: item.viaStreet });
-    }
-  }
-  const lastRaw = rawPoints[rawPoints.length - 1];
-  if (haversineMeters(lastRaw.lat, lastRaw.lng, destination.lat, destination.lng) > 60) {
-    rawPoints.push({
-      lat: destination.lat,
-      lng: destination.lng,
-      street: destination.address.split(',')[0] || destination.name,
-    });
-  }
-
-  if (rawPoints.length < 2) {
+  if (chosenEdges.length === 0) {
     return null;
   }
 
-  // Subdivide segments for smooth vehicle animation & map polyline
+  const assembled: Array<{ lat: number; lng: number; street: string; isTurnHint?: boolean }> = [];
+
+  // 1. Local terrestrial street access from origin onto snapped road corridor
+  appendStreetAccessLeg(
+    assembled,
+    [origin.lat, origin.lng],
+    origSnap.point,
+    `Acesso à ${origSnap.street}`
+  );
+
+  // 2. Real curved road geometry edge by edge
+  for (const edge of chosenEdges) {
+    for (let i = 0; i < edge.path.length; i++) {
+      const pt = edge.path[i];
+      dedupePush(assembled, pt[0], pt[1], edge.street, i === 0 || i === edge.path.length - 1);
+    }
+  }
+
+  // 3. Final terrestrial street access from snapped road corridor to destination
+  const destStreet = destination.address.split(',')[0] || destination.name;
+  appendStreetAccessLeg(
+    assembled,
+    destSnap.point,
+    [destination.lat, destination.lng],
+    destStreet
+  );
+
+  if (assembled.length < 2) {
+    return null;
+  }
+
+  // Subdivide smoothly along road vertices for continuous vehicle animation
   const geometry: Array<[number, number]> = [];
   let totalDist = 0;
-  for (let i = 0; i < rawPoints.length - 1; i++) {
-    const a = rawPoints[i];
-    const b = rawPoints[i + 1];
+  for (let i = 0; i < assembled.length - 1; i++) {
+    const a = assembled[i];
+    const b = assembled[i + 1];
     const segDist = haversineMeters(a.lat, a.lng, b.lat, b.lng);
     totalDist += segDist;
-    const subs = Math.max(4, Math.min(20, Math.round(segDist / 180)));
+    const subs = Math.max(1, Math.min(14, Math.round(segDist / 120)));
     for (let s = 0; s < subs; s++) {
       const t = s / subs;
       geometry.push([a.lat + (b.lat - a.lat) * t, a.lng + (b.lng - a.lng) * t]);
     }
   }
-  const destPt = rawPoints[rawPoints.length - 1];
-  geometry.push([destPt.lat, destPt.lng]);
+  const endPt = assembled[assembled.length - 1];
+  geometry.push([endPt.lat, endPt.lng]);
 
-  const avgSpeedMps = 10.5; // ~38 km/h São Paulo urban average
+  // Extract meaningful road maneuvers (street transitions & significant turns)
+  const avgSpeedMps = 11.2;
   const steps: RouteStep[] = [];
+  let accumDist = 0;
+  let stepAnchor = assembled[0];
 
-  for (let i = 0; i < rawPoints.length - 1; i++) {
-    const curr = rawPoints[i];
-    const next = rawPoints[i + 1];
-    const segDist = Math.max(40, Math.round(haversineMeters(curr.lat, curr.lng, next.lat, next.lng)));
-    const streetLabel = next.street || 'Via Principal';
+  for (let i = 0; i < assembled.length - 1; i++) {
+    const curr = assembled[i];
+    const next = assembled[i + 1];
+    accumDist += haversineMeters(curr.lat, curr.lng, next.lat, next.lng);
 
-    if (i === 0) {
-      steps.push({
-        id: `sp-step-${i}`,
-        instruction: `Siga em direção à ${streetLabel}`,
-        maneuverKey: 'depart',
-        streetName: streetLabel,
-        distanceMeters: segDist,
-        durationSeconds: Math.round(segDist / avgSpeedMps),
-        lat: curr.lat,
-        lng: curr.lng,
-      });
-    } else {
-      const prevPt = rawPoints[i - 1];
-      const b1 = bearingDegrees(prevPt.lat, prevPt.lng, curr.lat, curr.lng);
-      const b2 = bearingDegrees(curr.lat, curr.lng, next.lat, next.lng);
-      const diff = ((b2 - b1 + 540) % 360) - 180;
+    const isFirst = steps.length === 0;
+    const streetChanged = i > 0 && curr.street !== next.street;
+    const sharpTurn =
+      i > 0 &&
+      i < assembled.length - 1 &&
+      Math.abs(
+        ((bearingDegrees(curr.lat, curr.lng, next.lat, next.lng) -
+          bearingDegrees(assembled[i - 1].lat, assembled[i - 1].lng, curr.lat, curr.lng) +
+          540) %
+          360) -
+          180
+      ) > 38;
 
-      let maneuverKey = 'straight';
-      let verb = `Siga pela ${streetLabel}`;
-      if (diff > 28) {
-        maneuverKey = 'turn-right';
-        verb = `Vire à direita na ${streetLabel}`;
-      } else if (diff < -28) {
-        maneuverKey = 'turn-left';
-        verb = `Vire à esquerda na ${streetLabel}`;
-      } else if (curr.street !== next.street) {
-        verb = `Continue pela ${streetLabel}`;
+    if (isFirst || ((streetChanged || sharpTurn) && accumDist > 120)) {
+      const streetLabel = next.street || 'Via Principal';
+      if (isFirst) {
+        steps.push({
+          id: `sp-step-${steps.length}`,
+          instruction: `Siga pela ${streetLabel}`,
+          maneuverKey: 'depart',
+          streetName: streetLabel,
+          distanceMeters: Math.max(40, Math.round(accumDist)),
+          durationSeconds: Math.round(Math.max(40, accumDist) / avgSpeedMps),
+          lat: stepAnchor.lat,
+          lng: stepAnchor.lng,
+        });
+      } else {
+        const b1 = bearingDegrees(stepAnchor.lat, stepAnchor.lng, curr.lat, curr.lng);
+        const b2 = bearingDegrees(curr.lat, curr.lng, next.lat, next.lng);
+        const diff = ((b2 - b1 + 540) % 360) - 180;
+        let maneuverKey = 'straight';
+        let verb = `Continue pela ${streetLabel}`;
+        if (diff > 28) {
+          maneuverKey = 'turn-right';
+          verb = `Vire à direita na ${streetLabel}`;
+        } else if (diff < -28) {
+          maneuverKey = 'turn-left';
+          verb = `Vire à esquerda na ${streetLabel}`;
+        }
+        steps.push({
+          id: `sp-step-${steps.length}`,
+          instruction: verb,
+          maneuverKey,
+          streetName: streetLabel,
+          distanceMeters: Math.max(40, Math.round(accumDist)),
+          durationSeconds: Math.round(Math.max(40, accumDist) / avgSpeedMps),
+          lat: curr.lat,
+          lng: curr.lng,
+        });
       }
-
-      steps.push({
-        id: `sp-step-${i}`,
-        instruction: verb,
-        maneuverKey,
-        streetName: streetLabel,
-        distanceMeters: segDist,
-        durationSeconds: Math.round(segDist / avgSpeedMps),
-        lat: curr.lat,
-        lng: curr.lng,
-      });
+      accumDist = 0;
+      stepAnchor = curr;
     }
   }
 
   steps.push({
-    id: `sp-step-arrive`,
+    id: 'sp-step-arrive',
     instruction: `Você chegou ao destino: ${destination.name}`,
     maneuverKey: 'arrive',
     streetName: destination.name,
@@ -1080,7 +1101,7 @@ export function buildSaoPauloGraphRoute(
 
   const safeDist = Math.max(200, Math.round(totalDist));
   return {
-    id: `route-sp-offline-${destination.id}-${Math.round(origin.lat * 100)}`,
+    id: `route-sp-road-${destination.id}-${Math.round(origin.lat * 100)}`,
     origin,
     destination,
     distanceMeters: safeDist,
@@ -1091,3 +1112,4 @@ export function buildSaoPauloGraphRoute(
     cachedAt: Date.now(),
   };
 }
+

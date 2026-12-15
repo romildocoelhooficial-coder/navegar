@@ -557,31 +557,132 @@ export default function App() {
         let route: ComputedRoute | null = null;
 
         if (isOnline && navigator.onLine && adminConfig.routingEngine === 'osrm') {
-          const res = await fetch('/api/route', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ origin, destination: { lat: place.lat, lng: place.lng } }),
-            signal: AbortSignal.timeout(6500),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as {
-              distanceMeters: number;
-              durationSeconds: number;
-              geometry: Array<[number, number]>;
-              steps: RouteStep[];
-            };
-            route = {
-              id: `route-${place.id}-${Math.round(origin.lat * 100)}-${Math.round(origin.lng * 100)}`,
-              origin,
-              destination: place,
-              distanceMeters: data.distanceMeters,
-              durationSeconds: data.durationSeconds,
-              geometry: data.geometry,
-              steps: data.steps,
-              isOfflineGenerated: false,
-              cachedAt: Date.now(),
-            };
-            await saveRouteToOfflineCache(route);
+          try {
+            const res = await fetch('/api/route', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ origin, destination: { lat: place.lat, lng: place.lng } }),
+              signal: AbortSignal.timeout(12000),
+            });
+            if (res.ok) {
+              const data = (await res.json()) as {
+                distanceMeters: number;
+                durationSeconds: number;
+                geometry: Array<[number, number]>;
+                steps: RouteStep[];
+              };
+              if (data.geometry?.length >= 2) {
+                route = {
+                  id: `route-${place.id}-${Math.round(origin.lat * 100)}-${Math.round(origin.lng * 100)}`,
+                  origin,
+                  destination: place,
+                  distanceMeters: data.distanceMeters,
+                  durationSeconds: data.durationSeconds,
+                  geometry: data.geometry,
+                  steps: data.steps,
+                  isOfflineGenerated: false,
+                  cachedAt: Date.now(),
+                };
+                await saveRouteToOfflineCache(route);
+              }
+            }
+          } catch {
+            // Try direct browser fallback below before dropping to offline road graph
+          }
+
+          if (!route) {
+            try {
+              const valRes = await fetch('https://valhalla1.openstreetmap.de/route', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  locations: [
+                    { lat: origin.lat, lon: origin.lng },
+                    { lat: place.lat, lon: place.lng },
+                  ],
+                  costing: 'auto',
+                  directions_options: { units: 'kilometers', language: 'pt-BR' },
+                }),
+                signal: AbortSignal.timeout(7000),
+              });
+              if (valRes.ok) {
+                const vData = (await valRes.json()) as {
+                  trip?: {
+                    legs?: Array<{
+                      shape?: string;
+                      summary?: { length?: number; time?: number };
+                      maneuvers?: Array<{
+                        instruction?: string;
+                        street_names?: string[];
+                        length?: number;
+                        time?: number;
+                        begin_shape_index?: number;
+                      }>;
+                    }>;
+                  };
+                };
+                const leg = vData.trip?.legs?.[0];
+                if (leg?.shape) {
+                  let idx = 0;
+                  let vLat = 0;
+                  let vLng = 0;
+                  const geom: Array<[number, number]> = [];
+                  while (idx < leg.shape.length) {
+                    let b: number;
+                    let shift = 0;
+                    let resBits = 0;
+                    do {
+                      b = leg.shape.charCodeAt(idx++) - 63;
+                      resBits |= (b & 0x1f) << shift;
+                      shift += 5;
+                    } while (b >= 0x20);
+                    vLat += resBits & 1 ? ~(resBits >> 1) : resBits >> 1;
+                    shift = 0;
+                    resBits = 0;
+                    do {
+                      b = leg.shape.charCodeAt(idx++) - 63;
+                      resBits |= (b & 0x1f) << shift;
+                      shift += 5;
+                    } while (b >= 0x20);
+                    vLng += resBits & 1 ? ~(resBits >> 1) : resBits >> 1;
+                    geom.push([vLat * 1e-6, vLng * 1e-6]);
+                  }
+                  if (geom.length >= 2) {
+                    const steps: RouteStep[] = (leg.maneuvers || []).map((m, mIdx) => {
+                      const sIdx = Math.min(geom.length - 1, Math.max(0, m.begin_shape_index || 0));
+                      const pt = geom[sIdx] || geom[0];
+                      return {
+                        id: `val-cli-${mIdx}`,
+                        instruction: (m.instruction || 'Siga pela via')
+                          .replace(/^Turn\b/i, 'Vire')
+                          .replace(/\btoward\b/gi, 'em direção a')
+                          .replace(/\bonto\b/gi, 'para'),
+                        maneuverKey: mIdx === 0 ? 'depart' : mIdx === (leg.maneuvers?.length || 1) - 1 ? 'arrive' : 'straight',
+                        streetName: m.street_names?.[0] || '',
+                        distanceMeters: Math.round((m.length || 0) * 1000),
+                        durationSeconds: Math.round(m.time || 0),
+                        lat: pt[0],
+                        lng: pt[1],
+                      };
+                    });
+                    route = {
+                      id: `route-${place.id}-${Math.round(origin.lat * 100)}-${Math.round(origin.lng * 100)}`,
+                      origin,
+                      destination: place,
+                      distanceMeters: Math.max(100, Math.round((leg.summary?.length || 0) * 1000)),
+                      durationSeconds: Math.max(30, Math.round(leg.summary?.time || 0)),
+                      geometry: geom,
+                      steps,
+                      isOfflineGenerated: false,
+                      cachedAt: Date.now(),
+                    };
+                    await saveRouteToOfflineCache(route);
+                  }
+                }
+              }
+            } catch {
+              // Fall back to offline curved road network below
+            }
           }
         }
 

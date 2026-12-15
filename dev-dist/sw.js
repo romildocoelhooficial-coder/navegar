@@ -67,7 +67,7 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
+define(['./workbox-8d0d8005'], (function (workbox) { 'use strict';
 
   self.skipWaiting();
   workbox.clientsClaim();
@@ -77,13 +77,40 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
    * See https://goo.gl/S9QRab
    */
   workbox.precacheAndRoute([{
-    "url": "index.html",
-    "revision": "0.9gaqla43nmo"
+    "url": "/index.html",
+    "revision": "0.pup9r4503ao"
   }], {});
   workbox.cleanupOutdatedCaches();
-  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
-    allowlist: [/^\/$/]
+  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
+    allowlist: [/^\/$/],
+    denylist: [/^\/api\//]
   }));
+  workbox.registerRoute(({
+    sameOrigin,
+    url
+  }) => sameOrigin && !url.pathname.startsWith("/api/"), new workbox.NetworkFirst({
+    "cacheName": "velocenav-app-shell-cache",
+    "networkTimeoutSeconds": 3,
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 250,
+      maxAgeSeconds: 2592000
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(({
+    sameOrigin,
+    url
+  }) => sameOrigin && url.pathname === "/api/admin/config", new workbox.NetworkFirst({
+    "cacheName": "velocenav-admin-config-cache",
+    "networkTimeoutSeconds": 2,
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 5,
+      maxAgeSeconds: 2592000
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "google-fonts-cache",
     plugins: [new workbox.ExpirationPlugin({
@@ -105,8 +132,8 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
   workbox.registerRoute(/^https:\/\/[a-d]\.basemaps\.cartocdn\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "map-tiles-carto-cache",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 2000,
-      maxAgeSeconds: 2592000
+      maxEntries: 4000,
+      maxAgeSeconds: 5184000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]
@@ -114,8 +141,8 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
   workbox.registerRoute(/^https:\/\/[a-c]\.tile\.openstreetmap\.org\/.*/i, new workbox.CacheFirst({
     "cacheName": "map-tiles-osm-cache",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 1500,
-      maxAgeSeconds: 2592000
+      maxEntries: 2500,
+      maxAgeSeconds: 5184000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]
@@ -123,8 +150,8 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
   workbox.registerRoute(/^https:\/\/server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery\/.*/i, new workbox.CacheFirst({
     "cacheName": "map-tiles-satellite-cache",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 1000,
-      maxAgeSeconds: 2592000
+      maxEntries: 1500,
+      maxAgeSeconds: 5184000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]
@@ -132,8 +159,8 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
   workbox.registerRoute(/^https:\/\/[a-c]\.tile\.opentopomap\.org\/.*/i, new workbox.CacheFirst({
     "cacheName": "map-tiles-terrain-cache",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 1000,
-      maxAgeSeconds: 2592000
+      maxEntries: 1500,
+      maxAgeSeconds: 5184000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]

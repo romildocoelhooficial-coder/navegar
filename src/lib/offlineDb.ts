@@ -5,7 +5,7 @@ import { buildSaoPauloGraphRoute, SEED_OFFLINE_PLACES } from './spOfflineData';
 export { SEED_OFFLINE_PLACES };
 
 const DB_NAME = 'velocenav-offline-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface OfflineBounds {
   minLat: number;
@@ -200,13 +200,28 @@ function openDB(): Promise<IDBDatabase> {
       return;
     }
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const db = request.result;
+      const tx = request.transaction;
       if (!db.objectStoreNames.contains('places')) {
         db.createObjectStore('places', { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains('routes')) {
         db.createObjectStore('routes', { keyPath: 'id' });
+      } else if (event.oldVersion < 2 && tx) {
+        // Purge legacy straight-line offline routes cached before road-geometry upgrade
+        const routesStore = tx.objectStore('routes');
+        routesStore.getAllKeys().onsuccess = (ev) => {
+          const keys = ((ev.target as IDBRequest).result || []) as string[];
+          for (const k of keys) {
+            if (
+              typeof k === 'string' &&
+              (k.startsWith('route-sp-offline-') || k.startsWith('route-offline-'))
+            ) {
+              routesStore.delete(k);
+            }
+          }
+        };
       }
       if (!db.objectStoreNames.contains('tiles')) {
         db.createObjectStore('tiles');
@@ -408,12 +423,24 @@ export async function findCachedRouteForDestination(
   dest: PlaceResult
 ): Promise<ComputedRoute | null> {
   const routes = await getCachedRoutes();
-  for (const r of routes) {
+  const realMatch = routes.find((r) => {
     const sameDest =
       r.destination.id === dest.id ||
-      haversineMeters(r.destination.lat, r.destination.lng, dest.lat, dest.lng) < 250;
-    const nearOrigin = haversineMeters(r.origin.lat, r.origin.lng, origin.lat, origin.lng) < 450;
-    if (sameDest && nearOrigin) {
+      haversineMeters(r.destination.lat, r.destination.lng, dest.lat, dest.lng) < 200;
+    const nearOrigin = haversineMeters(r.origin.lat, r.origin.lng, origin.lat, origin.lng) < 150;
+    return !r.isOfflineGenerated && sameDest && nearOrigin && r.geometry.length >= 6;
+  });
+  if (realMatch) return realMatch;
+
+  for (const r of routes) {
+    if (r.id.startsWith('route-sp-offline-') || r.id.startsWith('route-offline-')) {
+      continue;
+    }
+    const sameDest =
+      r.destination.id === dest.id ||
+      haversineMeters(r.destination.lat, r.destination.lng, dest.lat, dest.lng) < 200;
+    const nearOrigin = haversineMeters(r.origin.lat, r.origin.lng, origin.lat, origin.lng) < 150;
+    if (sameDest && nearOrigin && r.geometry.length >= 8) {
       return r;
     }
   }
@@ -421,9 +448,8 @@ export async function findCachedRouteForDestination(
 }
 
 /**
- * Computes an offline route. Inside Greater São Paulo, uses the embedded arterial
- * street graph + Dijkstra shortest path for real avenue-by-avenue navigation.
- * Elsewhere, uses deterministic corridor stepping.
+ * Computes an offline route. Inside São Paulo State & Capital, uses the embedded curved
+ * road & highway graph + Dijkstra shortest path. Elsewhere offline, uses orthogonal street-grid stepping.
  */
 export function buildOfflineFallbackRoute(
   origin: { lat: number; lng: number; label: string },
@@ -438,89 +464,103 @@ export function buildOfflineFallbackRoute(
   const dLat = destination.lat - origin.lat;
   const dLng = destination.lng - origin.lng;
 
+  // Orthogonal street-grid waypoints (North/South then East/West arterial corridors) instead of diagonal straight line
   const p0: [number, number] = [origin.lat, origin.lng];
-  const p1: [number, number] = [origin.lat + dLat * 0.35, origin.lng + dLng * 0.12];
-  const p2: [number, number] = [origin.lat + dLat * 0.68, origin.lng + dLng * 0.72];
-  const p3: [number, number] = [destination.lat, destination.lng];
+  const p1: [number, number] = [origin.lat + dLat * 0.48, origin.lng];
+  const p2: [number, number] = [origin.lat + dLat * 0.48, origin.lng + dLng * 0.55];
+  const p3: [number, number] = [destination.lat, origin.lng + dLng * 0.55];
+  const p4: [number, number] = [destination.lat, destination.lng];
 
-  const waypoints: Array<[number, number]> = [p0, p1, p2, p3];
+  const rawWaypoints: Array<[number, number]> = [p0, p1, p2, p3, p4];
+  const waypoints: Array<[number, number]> = [p0];
+  for (let i = 1; i < rawWaypoints.length; i++) {
+    const prev = waypoints[waypoints.length - 1];
+    if (haversineMeters(prev[0], prev[1], rawWaypoints[i][0], rawWaypoints[i][1]) > 35) {
+      waypoints.push(rawWaypoints[i]);
+    }
+  }
+  if (waypoints.length < 2) waypoints.push(p4);
+
   const geometry: Array<[number, number]> = [];
   for (let seg = 0; seg < waypoints.length - 1; seg++) {
     const a = waypoints[seg];
     const b = waypoints[seg + 1];
-    const subs = 14;
+    const subs = 10;
     for (let i = 0; i < subs; i++) {
       const t = i / subs;
       geometry.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
     }
   }
-  geometry.push(p3);
+  geometry.push(waypoints[waypoints.length - 1]);
 
-  const segDist1 = Math.round(haversineMeters(p0[0], p0[1], p1[0], p1[1]));
-  const segDist2 = Math.round(haversineMeters(p1[0], p1[1], p2[0], p2[1]));
-  const segDist3 = Math.round(haversineMeters(p2[0], p2[1], p3[0], p3[1]));
-  const totalRoadDist = Math.max(150, segDist1 + segDist2 + segDist3);
+  let totalRoadDist = 0;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    totalRoadDist += haversineMeters(
+      waypoints[i][0],
+      waypoints[i][1],
+      waypoints[i + 1][0],
+      waypoints[i + 1][1]
+    );
+  }
+  totalRoadDist = Math.max(150, Math.round(totalRoadDist));
 
-  const b1 = bearingDegrees(p0[0], p0[1], p1[0], p1[1]);
-  const b2 = bearingDegrees(p1[0], p1[1], p2[0], p2[1]);
-  const b3 = bearingDegrees(p2[0], p2[1], p3[0], p3[1]);
-
-  const turnAngle = (fromB: number, toB: number) => {
-    const diff = ((toB - fromB + 540) % 360) - 180;
-    if (diff > 22) return { text: 'Vire à direita', key: 'turn-right' };
-    if (diff < -22) return { text: 'Vire à esquerda', key: 'turn-left' };
-    return { text: 'Siga em frente', key: 'straight' };
-  };
-
-  const t1 = turnAngle(b1, b2);
-  const t2 = turnAngle(b2, b3);
   const avgSpeedMps = 11.5;
+  const steps: RouteStep[] = [];
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const curr = waypoints[i];
+    const next = waypoints[i + 1];
+    const segDist = Math.max(40, Math.round(haversineMeters(curr[0], curr[1], next[0], next[1])));
+    if (i === 0) {
+      steps.push({
+        id: 'off-step-0',
+        instruction: `Siga pela via de acesso em direção a ${destination.name} (Modo Offline)`,
+        maneuverKey: 'depart',
+        streetName: 'Via Arterial Offline',
+        distanceMeters: segDist,
+        durationSeconds: Math.round(segDist / avgSpeedMps),
+        lat: curr[0],
+        lng: curr[1],
+      });
+    } else {
+      const prevPt = waypoints[i - 1];
+      const b1 = bearingDegrees(prevPt[0], prevPt[1], curr[0], curr[1]);
+      const b2 = bearingDegrees(curr[0], curr[1], next[0], next[1]);
+      const diff = ((b2 - b1 + 540) % 360) - 180;
+      const isRight = diff > 20;
+      const isLeft = diff < -20;
+      steps.push({
+        id: `off-step-${i}`,
+        instruction: isRight
+          ? 'Vire à direita na via transversal'
+          : isLeft
+            ? 'Vire à esquerda na via transversal'
+            : 'Siga em frente pela via de acesso',
+        maneuverKey: isRight ? 'turn-right' : isLeft ? 'turn-left' : 'straight',
+        streetName:
+          i === waypoints.length - 2
+            ? destination.address.split(',')[0] || destination.name
+            : 'Corredor Urbano Offline',
+        distanceMeters: segDist,
+        durationSeconds: Math.round(segDist / avgSpeedMps),
+        lat: curr[0],
+        lng: curr[1],
+      });
+    }
+  }
 
-  const steps: RouteStep[] = [
-    {
-      id: 'off-step-0',
-      instruction: `Siga em direção a ${destination.name} (Modo Offline)`,
-      maneuverKey: 'depart',
-      streetName: 'Corredor Offline Principal',
-      distanceMeters: segDist1,
-      durationSeconds: Math.round(segDist1 / avgSpeedMps),
-      lat: p0[0],
-      lng: p0[1],
-    },
-    {
-      id: 'off-step-1',
-      instruction: `${t1.text} seguindo a orientação para ${destination.name}`,
-      maneuverKey: t1.key,
-      streetName: 'Via Secundária',
-      distanceMeters: segDist2,
-      durationSeconds: Math.round(segDist2 / avgSpeedMps),
-      lat: p1[0],
-      lng: p1[1],
-    },
-    {
-      id: 'off-step-2',
-      instruction: `${t2.text} na aproximação final`,
-      maneuverKey: t2.key,
-      streetName: destination.address.split(',')[0] || destination.name,
-      distanceMeters: segDist3,
-      durationSeconds: Math.round(segDist3 / avgSpeedMps),
-      lat: p2[0],
-      lng: p2[1],
-    },
-    {
-      id: 'off-step-3',
-      instruction: `Você chegou ao destino: ${destination.name}`,
-      maneuverKey: 'arrive',
-      streetName: destination.name,
-      distanceMeters: 0,
-      durationSeconds: 0,
-      lat: p3[0],
-      lng: p3[1],
-    },
-  ];
+  steps.push({
+    id: 'off-step-arrive',
+    instruction: `Você chegou ao destino: ${destination.name}`,
+    maneuverKey: 'arrive',
+    streetName: destination.name,
+    distanceMeters: 0,
+    durationSeconds: 0,
+    lat: destination.lat,
+    lng: destination.lng,
+  });
 
   return {
-    id: `route-offline-${destination.id}`,
+    id: `route-grid-offline-${destination.id}`,
     origin,
     destination,
     distanceMeters: Math.round(totalDirect > 0 ? totalRoadDist : 150),
@@ -785,14 +825,56 @@ async function prewarmSaoPauloOfflineRoutes(): Promise<void> {
     'seed-sp-cgh',
     'seed-sp-gru',
     'seed-sp-se',
+    'seed-sp-barra-funda',
+    'seed-sp-faria-lima',
     'seed-sp-campinas',
     'seed-sp-santos',
     'seed-sp-sjc',
   ]);
   for (const place of SEED_OFFLINE_PLACES) {
     if (!keyIds.has(place.id)) continue;
-    const route = buildOfflineFallbackRoute(origin, place);
-    await saveRouteToOfflineCache(route);
+    let cachedReal = false;
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        const res = await fetch('/api/route', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            origin: { lat: origin.lat, lng: origin.lng },
+            destination: { lat: place.lat, lng: place.lng },
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            distanceMeters: number;
+            durationSeconds: number;
+            geometry: Array<[number, number]>;
+            steps: RouteStep[];
+          };
+          if (data.geometry?.length >= 2) {
+            await saveRouteToOfflineCache({
+              id: `route-${place.id}-${Math.round(origin.lat * 100)}-${Math.round(origin.lng * 100)}`,
+              origin,
+              destination: place,
+              distanceMeters: data.distanceMeters,
+              durationSeconds: data.durationSeconds,
+              geometry: data.geometry,
+              steps: data.steps,
+              isOfflineGenerated: false,
+              cachedAt: Date.now(),
+            });
+            cachedReal = true;
+          }
+        }
+      } catch {
+        // Fall back to embedded curved road graph below
+      }
+    }
+    if (!cachedReal) {
+      const route = buildOfflineFallbackRoute(origin, place);
+      await saveRouteToOfflineCache(route);
+    }
   }
 }
 

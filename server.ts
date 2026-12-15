@@ -741,7 +741,220 @@ async function startServer() {
     }
   });
 
-  // Driving route calculation via OSRM
+  function decodePolyline6(str: string): Array<[number, number]> {
+    let index = 0;
+    let lat = 0;
+    let lng = 0;
+    const coords: Array<[number, number]> = [];
+    while (index < str.length) {
+      let b: number;
+      let shift = 0;
+      let result = 0;
+      do {
+        b = str.charCodeAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      lat += result & 1 ? ~(result >> 1) : result >> 1;
+      shift = 0;
+      result = 0;
+      do {
+        b = str.charCodeAt(index++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      lng += result & 1 ? ~(result >> 1) : result >> 1;
+      coords.push([lat * 1e-6, lng * 1e-6]);
+    }
+    return coords;
+  }
+
+  function mapValhallaManeuver(type?: number): string {
+    switch (type) {
+      case 1:
+      case 2:
+      case 3:
+        return 'depart';
+      case 4:
+      case 5:
+      case 6:
+        return 'arrive';
+      case 9:
+      case 16:
+      case 18:
+        return 'slight-right';
+      case 10:
+      case 11:
+      case 20:
+      case 22:
+      case 23:
+        return 'turn-right';
+      case 12:
+      case 13:
+        return 'uturn';
+      case 14:
+      case 15:
+      case 21:
+      case 24:
+      case 25:
+        return 'turn-left';
+      case 7:
+      case 17:
+      case 19:
+        return 'slight-left';
+      case 26:
+      case 27:
+        return 'roundabout';
+      default:
+        return 'straight';
+    }
+  }
+
+  function cleanPtInstruction(raw?: string): string {
+    if (!raw) return 'Siga em frente pela via';
+    return raw
+      .replace(/^Turn\b/i, 'Vire')
+      .replace(/^Keep\b/i, 'Mantenha-se')
+      .replace(/^Take\b/i, 'Pegue')
+      .replace(/^Bear\b/i, 'Siga')
+      .replace(/\btoward\b/gi, 'em direção a')
+      .replace(/\bonto\b/gi, 'para')
+      .trim();
+  }
+
+  async function tryOsrmEndpoint(
+    baseUrl: string,
+    origin: { lat: number; lng: number },
+    destination: { lat: number; lng: number },
+    timeoutMs: number
+  ) {
+    const url = `${baseUrl}/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson&steps=true`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'VeloceNav-PWA/1.0' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      routes?: Array<{
+        distance: number;
+        duration: number;
+        geometry?: { coordinates?: Array<[number, number]> };
+        legs?: Array<{
+          steps?: Array<{
+            distance: number;
+            duration: number;
+            name?: string;
+            maneuver?: {
+              type?: string;
+              modifier?: string;
+              exit?: number;
+              location?: [number, number];
+            };
+          }>;
+        }>;
+      }>;
+    };
+
+    const route = data.routes?.[0];
+    if (!route || !route.geometry?.coordinates?.length) return null;
+
+    const geometry: Array<[number, number]> = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+    const rawSteps = route.legs?.[0]?.steps || [];
+    const steps = rawSteps.map((st, idx) => {
+      const formatted = formatPortugueseManeuver(st);
+      const loc = st.maneuver?.location;
+      return {
+        id: `step-${idx}`,
+        instruction: formatted.instruction,
+        maneuverKey: formatted.maneuverKey,
+        streetName: st.name || '',
+        distanceMeters: Math.round(st.distance || 0),
+        durationSeconds: Math.round(st.duration || 0),
+        lat: loc ? loc[1] : geometry[0][0],
+        lng: loc ? loc[0] : geometry[0][1],
+      };
+    });
+
+    return {
+      distanceMeters: Math.round(route.distance),
+      durationSeconds: Math.round(route.duration),
+      geometry,
+      steps,
+    };
+  }
+
+  async function tryValhallaEndpoint(
+    origin: { lat: number; lng: number },
+    destination: { lat: number; lng: number },
+    timeoutMs: number
+  ) {
+    const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'VeloceNav-PWA/1.0',
+      },
+      body: JSON.stringify({
+        locations: [
+          { lat: origin.lat, lon: origin.lng },
+          { lat: destination.lat, lon: destination.lng },
+        ],
+        costing: 'auto',
+        directions_options: { units: 'kilometers', language: 'pt-BR' },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      trip?: {
+        legs?: Array<{
+          shape?: string;
+          summary?: { length?: number; time?: number };
+          maneuvers?: Array<{
+            type?: number;
+            instruction?: string;
+            street_names?: string[];
+            length?: number;
+            time?: number;
+            begin_shape_index?: number;
+          }>;
+        }>;
+      };
+    };
+
+    const leg = data.trip?.legs?.[0];
+    if (!leg?.shape) return null;
+
+    const geometry = decodePolyline6(leg.shape);
+    if (geometry.length < 2) return null;
+
+    const rawManeuvers = leg.maneuvers || [];
+    const steps = rawManeuvers.map((m, idx) => {
+      const shapeIdx = Math.min(geometry.length - 1, Math.max(0, m.begin_shape_index || 0));
+      const pt = geometry[shapeIdx] || geometry[0];
+      return {
+        id: `val-step-${idx}`,
+        instruction: cleanPtInstruction(m.instruction),
+        maneuverKey: mapValhallaManeuver(m.type),
+        streetName: m.street_names?.[0] || '',
+        distanceMeters: Math.round((m.length || 0) * 1000),
+        durationSeconds: Math.round(m.time || 0),
+        lat: pt[0],
+        lng: pt[1],
+      };
+    });
+
+    return {
+      distanceMeters: Math.max(100, Math.round((leg.summary?.length || 0) * 1000)),
+      durationSeconds: Math.max(30, Math.round(leg.summary?.time || 0)),
+      geometry,
+      steps,
+    };
+  }
+
+  // Driving route calculation with multi-engine terrestrial road redundancy (OSRM -> OSM.de -> Valhalla)
   app.post('/api/route', async (req, res) => {
     try {
       const { origin, destination } = req.body as {
@@ -760,68 +973,26 @@ async function startServer() {
         return;
       }
 
-      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson&steps=true`;
-      const osrmRes = await fetch(osrmUrl, {
-        headers: {
-          'User-Agent': 'VeloceNav-PWA/1.0',
-        },
-      });
-      if (!osrmRes.ok) {
-        throw new Error(`Serviço de rotas indisponível (${osrmRes.status}).`);
-      }
+      const result =
+        (await tryOsrmEndpoint('https://router.project-osrm.org', origin, destination, 4200).catch(
+          () => null
+        )) ||
+        (await tryOsrmEndpoint(
+          'https://routing.openstreetmap.de/routed-car',
+          origin,
+          destination,
+          4500
+        ).catch(() => null)) ||
+        (await tryValhallaEndpoint(origin, destination, 6500).catch(() => null));
 
-      const data = (await osrmRes.json()) as {
-        code?: string;
-        routes?: Array<{
-          distance: number;
-          duration: number;
-          geometry?: { coordinates?: Array<[number, number]> };
-          legs?: Array<{
-            steps?: Array<{
-              distance: number;
-              duration: number;
-              name?: string;
-              maneuver?: {
-                type?: string;
-                modifier?: string;
-                exit?: number;
-                location?: [number, number];
-              };
-            }>;
-          }>;
-        }>;
-      };
-
-      const route = data.routes?.[0];
-      if (!route || !route.geometry?.coordinates?.length) {
-        res.status(404).json({ error: 'Nenhuma rota rodoviária encontrada entre os pontos.' });
+      if (!result) {
+        res.status(503).json({
+          error: 'Motores rodoviários online temporariamente indisponíveis.',
+        });
         return;
       }
 
-      const geometry: Array<[number, number]> = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-
-      const rawSteps = route.legs?.[0]?.steps || [];
-      const steps = rawSteps.map((st, idx) => {
-        const formatted = formatPortugueseManeuver(st);
-        const loc = st.maneuver?.location;
-        return {
-          id: `step-${idx}`,
-          instruction: formatted.instruction,
-          maneuverKey: formatted.maneuverKey,
-          streetName: st.name || '',
-          distanceMeters: Math.round(st.distance || 0),
-          durationSeconds: Math.round(st.duration || 0),
-          lat: loc ? loc[1] : geometry[0][0],
-          lng: loc ? loc[0] : geometry[0][1],
-        };
-      });
-
-      res.json({
-        distanceMeters: Math.round(route.distance),
-        durationSeconds: Math.round(route.duration),
-        geometry,
-        steps,
-      });
+      res.json(result);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao traçar rota.';
       console.error('/api/route error:', error);

@@ -328,8 +328,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     {(
                       [
-                        { id: 'osrm', label: 'OSRM Rodoviário (Online + Cache)' },
-                        { id: 'offline-corridor', label: 'Corredor Offline Local' },
+                        { id: 'osrm', label: 'Rodoviário Online (OSRM + Valhalla)' },
+                        { id: 'offline-corridor', label: 'Rede Viária Offline (São Paulo)' },
                       ] as Array<{ id: RoutingEngineId; label: string }>
                     ).map((eng) => (
                       <button
