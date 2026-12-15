@@ -239,6 +239,7 @@ export default function App() {
   const [heading, setHeading] = useState<number>(0);
   const [speedKmh, setSpeedKmh] = useState<number>(0);
   const [followVehicle, setFollowVehicle] = useState<boolean>(true);
+  const [headingUp, setHeadingUp] = useState<boolean>(true);
   const [recenterSignal, setRecenterSignal] = useState<number>(0);
   const [batteryPct, setBatteryPct] = useState<number | null>(null);
 
@@ -597,12 +598,17 @@ export default function App() {
         setCurrentStepIdx(0);
         setSimVertexIdx(0);
         setShowResultsDrawer(false);
+        if (route.geometry.length >= 2) {
+          const [p0, p1] = route.geometry;
+          setHeading(bearingDegrees(p0[0], p0[1], p1[0], p1[1]));
+        }
 
         if (autoStartNavigation) {
           setIsNavigating(true);
           setFollowVehicle(true);
+          setHeadingUp(true);
+          setRecenterSignal((s) => s + 1);
           if (autoStartMotion) {
-            setRecenterSignal((s) => s + 1);
             setIsSimulating(true);
           }
           const firstStep = route.steps[0]?.instruction || `Siga em direção a ${place.name}`;
@@ -617,11 +623,16 @@ export default function App() {
         setActiveRoute(fallback);
         setCurrentStepIdx(0);
         setSimVertexIdx(0);
+        if (fallback.geometry.length >= 2) {
+          const [p0, p1] = fallback.geometry;
+          setHeading(bearingDegrees(p0[0], p0[1], p1[0], p1[1]));
+        }
         if (autoStartNavigation) {
           setIsNavigating(true);
           setFollowVehicle(true);
+          setHeadingUp(true);
+          setRecenterSignal((s) => s + 1);
           if (autoStartMotion) {
-            setRecenterSignal((s) => s + 1);
             setIsSimulating(true);
           }
           speakPortuguese(
@@ -760,6 +771,7 @@ export default function App() {
       announcedStepsRef.current.clear();
       setIsNavigating(true);
       setFollowVehicle(true);
+      setHeadingUp(true);
       setRecenterSignal((s) => s + 1);
       if (withMotion) {
         if (activeRoute.geometry.length > 0) {
@@ -773,6 +785,10 @@ export default function App() {
         setSimVertexIdx(0);
         setCurrentStepIdx(0);
         setIsSimulating(true);
+      } else if (activeRoute.geometry.length >= 2) {
+        const idx = Math.min(simVertexIdx, activeRoute.geometry.length - 2);
+        const [p0, p1] = [activeRoute.geometry[idx], activeRoute.geometry[idx + 1]];
+        setHeading(bearingDegrees(p0[0], p0[1], p1[0], p1[1]));
       }
       const first =
         activeRoute.steps[0]?.instruction || `Siga para ${activeRoute.destination.name}`;
@@ -784,8 +800,20 @@ export default function App() {
         true
       );
     },
-    [activeRoute, isMuted]
+    [activeRoute, isMuted, simVertexIdx]
   );
+
+  const handleCenterDirection = useCallback(() => {
+    setFollowVehicle(true);
+    setHeadingUp(true);
+    if (activeRoute && activeRoute.geometry.length >= 2) {
+      const idx = Math.min(simVertexIdx, activeRoute.geometry.length - 2);
+      const p0 = activeRoute.geometry[idx];
+      const p1 = activeRoute.geometry[idx + 1];
+      setHeading(bearingDegrees(p0[0], p0[1], p1[0], p1[1]));
+    }
+    setRecenterSignal((s) => s + 1);
+  }, [activeRoute, simVertexIdx]);
 
   const showVoiceBannerTimed = useCallback((message: string, durationMs = 5500) => {
     setVoiceBanner(message);
@@ -858,9 +886,8 @@ export default function App() {
           speakPortuguese('Modo claro ativado.', isMuted, true);
           break;
         case 'recenter':
-          setFollowVehicle(true);
-          setRecenterSignal((s) => s + 1);
-          speakPortuguese('Centralizando no veículo.', isMuted, true);
+          handleCenterDirection();
+          speakPortuguese('Centralizando e posicionando a direção.', isMuted, true);
           break;
         case 'next_turn':
           if (currentStep) {
@@ -920,6 +947,7 @@ export default function App() {
       isMuted,
       handleStopRoute,
       handleStartNavigation,
+      handleCenterDirection,
       computeRouteToPlace,
       performSearch,
       showVoiceBannerTimed,
@@ -1084,6 +1112,7 @@ export default function App() {
               setIsSimulating((s) => !s);
               setFollowVehicle(true);
             }}
+            onStartNavigation={() => handleStartNavigation(false)}
             onStopRoute={handleStopRoute}
             onSelectSavedPlace={(p) => computeRouteToPlace(p, false)}
             onOpenOfflineManager={() => setOfflineModalOpen(true)}
@@ -1102,6 +1131,7 @@ export default function App() {
           mapProvider={adminConfig.mapProvider}
           defaultZoom={adminConfig.defaultZoom}
           followVehicle={followVehicle}
+          headingUp={headingUp}
           onUserPan={() => setFollowVehicle(false)}
           places={places}
           selectedPlace={selectedPlace}
@@ -1445,7 +1475,7 @@ export default function App() {
         )}
 
         {/* Right Floating Map Controls */}
-        <div className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+        <div className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col items-end gap-2">
           <button
             type="button"
             onClick={() => triggerMapZoom('in')}
@@ -1464,18 +1494,44 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setFollowVehicle(true);
-              setRecenterSignal((s) => s + 1);
-            }}
-            aria-label="Centralizar no veículo"
-            className={`w-11 h-11 rounded-xl backdrop-blur-md border shadow-md flex items-center justify-center transition-colors ${
-              followVehicle
+            onClick={handleCenterDirection}
+            aria-label="Centralizar e posicionar direção do veículo"
+            className={`h-11 px-3 rounded-xl backdrop-blur-md border shadow-md flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              followVehicle && headingUp
                 ? 'bg-[#2F80FF] border-[#2F80FF] text-white'
-                : 'bg-white/95 dark:bg-[#131926]/95 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200'
+                : 'bg-white/95 dark:bg-[#131926]/95 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E2738]'
             }`}
           >
-            {followVehicle ? <Compass className="w-5 h-5" /> : <LocateFixed className="w-5 h-5" />}
+            <LocateFixed className="w-4 h-4 shrink-0" />
+            <span>Centralizar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setHeadingUp((prev) => {
+                const next = !prev;
+                if (next) {
+                  setFollowVehicle(true);
+                  if (activeRoute && activeRoute.geometry.length >= 2) {
+                    const idx = Math.min(simVertexIdx, activeRoute.geometry.length - 2);
+                    const p0 = activeRoute.geometry[idx];
+                    const p1 = activeRoute.geometry[idx + 1];
+                    setHeading(bearingDegrees(p0[0], p0[1], p1[0], p1[1]));
+                  }
+                  setRecenterSignal((s) => s + 1);
+                }
+                return next;
+              });
+            }}
+            aria-label={headingUp ? 'Orientação na direção do veículo' : 'Orientação fixa para o Norte'}
+            className={`h-11 px-3 rounded-xl backdrop-blur-md border shadow-md flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              headingUp
+                ? 'bg-emerald-600/95 border-emerald-500 text-white'
+                : 'bg-white/95 dark:bg-[#131926]/95 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E2738]'
+            }`}
+          >
+            <Compass className="w-4 h-4 shrink-0" />
+            <span>{headingUp ? 'Direção ↑' : 'Norte ↑'}</span>
           </button>
         </div>
 
@@ -1663,19 +1719,19 @@ export default function App() {
                       <>
                         <button
                           type="button"
-                          onClick={() => handleStartNavigation(true)}
+                          onClick={() => handleStartNavigation(false)}
                           className="flex-1 h-12 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                         >
-                          <Play className="w-4 h-4 shrink-0" />
-                          <span>Navegar em Movimento</span>
+                          <Navigation className="w-4 h-4 shrink-0" />
+                          <span>Iniciar Navegação</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleStartNavigation(false)}
+                          onClick={() => handleStartNavigation(true)}
                           className="h-12 px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                         >
-                          <Navigation className="w-4 h-4 shrink-0" />
-                          <span>GPS Real</span>
+                          <Play className="w-4 h-4 shrink-0" />
+                          <span>Em Movimento</span>
                         </button>
                       </>
                     ) : (

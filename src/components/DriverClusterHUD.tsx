@@ -38,6 +38,7 @@ interface DriverClusterHUDProps {
   onCycleMotionSpeed: () => void;
   onToggleMute: () => void;
   onToggleTheme: () => void;
+  onStartNavigation: () => void;
   onToggleSimulate: () => void;
   onStopRoute: () => void;
   onSelectSavedPlace: (place: PlaceResult) => void;
@@ -63,6 +64,7 @@ export const DriverClusterHUD: React.FC<DriverClusterHUDProps> = ({
   onCycleMotionSpeed,
   onToggleMute,
   onToggleTheme,
+  onStartNavigation,
   onToggleSimulate,
   onStopRoute,
   onSelectSavedPlace,
@@ -285,32 +287,51 @@ export const DriverClusterHUD: React.FC<DriverClusterHUDProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onToggleSimulate}
-                className={`flex-1 h-11 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                  isSimulating
-                    ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
-                }`}
-              >
-                {isSimulating ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                {isSimulating
-                  ? 'Pausar Movimento'
-                  : isNavigating
-                    ? 'Mover Veículo'
-                    : 'Iniciar em Movimento'}
-              </button>
-              {isSimulating && (
-                <button
-                  type="button"
-                  onClick={onCycleMotionSpeed}
-                  aria-label="Alterar ritmo do movimento"
-                  className="h-11 px-2.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-mono-tabular text-xs font-bold whitespace-nowrap"
-                >
-                  {motionSpeed}x
-                </button>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {!isNavigating ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onStartNavigation}
+                    className="flex-1 h-11 px-3 rounded-xl font-semibold text-xs bg-emerald-600 text-white hover:bg-emerald-500 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>Iniciar Navegação</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleSimulate}
+                    className="h-11 px-3 rounded-xl font-semibold text-xs bg-slate-900 text-white dark:bg-white dark:text-slate-950 hover:opacity-90 flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Em Movimento</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={onToggleSimulate}
+                    className={`flex-1 h-11 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                      isSimulating
+                        ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                    }`}
+                  >
+                    {isSimulating ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    <span>{isSimulating ? 'Pausar Movimento' : 'Mover Veículo'}</span>
+                  </button>
+                  {isSimulating && (
+                    <button
+                      type="button"
+                      onClick={onCycleMotionSpeed}
+                      aria-label="Alterar ritmo do movimento"
+                      className="h-11 px-2.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-950 font-mono-tabular text-xs font-bold whitespace-nowrap"
+                    >
+                      {motionSpeed}x
+                    </button>
+                  )}
+                </>
               )}
               <button
                 type="button"

@@ -7,6 +7,7 @@ import { getSaoPauloVectorPolylines } from '../lib/spOfflineData';
 interface NavigationMapProps {
   vehiclePos: { lat: number; lng: number };
   heading: number;
+  headingUp: boolean;
   isDark: boolean;
   isOnline: boolean;
   mapProvider: MapProviderId;
@@ -107,6 +108,7 @@ async function findCachedTileOrParent(
 export const NavigationMap: React.FC<NavigationMapProps> = ({
   vehiclePos,
   heading,
+  headingUp,
   isDark,
   isOnline,
   mapProvider,
@@ -120,6 +122,7 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
   isNavigating,
   recenterSignal,
 }) => {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.GridLayer | null>(null);
@@ -131,6 +134,8 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
   const isOnlineRef = useRef(isOnline);
   const mapProviderRef = useRef<MapProviderId>(mapProvider);
   const lastFittedRouteIdRef = useRef<string | null>(null);
+  const prevHeadingRef = useRef<number>(heading);
+  const cumulativeHeadingRotRef = useRef<number>(-heading);
 
   isDarkRef.current = isDark;
   isOnlineRef.current = isOnline;
@@ -144,7 +149,7 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
       center: [vehiclePos.lat, vehiclePos.lng],
       zoom: defaultZoom || 15,
       zoomControl: false,
-      attributionControl: true,
+      attributionControl: false,
     });
 
     const OfflineCachedLayer = L.GridLayer.extend({
@@ -307,16 +312,35 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     }
   }, [isDark, isOnline, mapProvider]);
 
+  // Smooth continuous directional map orientation (Heading-Up vs North-Up)
+  useEffect(() => {
+    let delta = heading - prevHeadingRef.current;
+    while (delta > 180) delta -= 360;
+    while (delta < -180) delta += 360;
+    prevHeadingRef.current = heading;
+    cumulativeHeadingRotRef.current -= delta;
+
+    const shouldRotateToDirection = followVehicle && headingUp;
+    const targetRot = shouldRotateToDirection
+      ? cumulativeHeadingRotRef.current
+      : Math.round(cumulativeHeadingRotRef.current / 360) * 360;
+
+    if (containerRef.current) {
+      containerRef.current.style.transform = `rotate(${targetRot.toFixed(1)}deg)`;
+      containerRef.current.style.setProperty('--map-counter-rot', `${(-targetRot).toFixed(1)}deg`);
+    }
+  }, [heading, followVehicle, headingUp]);
+
   // Update vehicle marker & follow
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const html = `
-      <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
-        <div style="position:absolute;inset:2px;border-radius:9999px;background:rgba(47,128,255,0.20);border:1.5px solid rgba(47,128,255,0.55);"></div>
+      <div style="position:relative;width:46px;height:46px;display:flex;align-items:center;justify-content:center;">
+        <div style="position:absolute;inset:2px;border-radius:9999px;background:rgba(47,128,255,0.22);border:1.5px solid rgba(47,128,255,0.6);"></div>
         <div style="transform:rotate(${Math.round(heading)}deg);transition:transform 250ms ease-out;display:flex;align-items:center;justify-content:center;">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
             <path d="M12 2L20 20L12 16.2L4 20L12 2Z" fill="#2F80FF" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
           </svg>
         </div>
@@ -326,8 +350,8 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     const icon = L.divIcon({
       className: '',
       html,
-      iconSize: [44, 44],
-      iconAnchor: [22, 22],
+      iconSize: [46, 46],
+      iconAnchor: [23, 23],
     });
 
     if (!vehicleMarkerRef.current) {
@@ -341,18 +365,18 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     }
 
     if (followVehicle) {
-      map.panTo([vehiclePos.lat, vehiclePos.lng], { animate: true, duration: 0.4 });
+      map.panTo([vehiclePos.lat, vehiclePos.lng], { animate: true, duration: 0.35 });
     }
   }, [vehiclePos.lat, vehiclePos.lng, heading, followVehicle]);
 
-  // Explicit recenter trigger
+  // Explicit recenter trigger (centers & zooms to street driving level)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || recenterSignal === 0) return;
     map.setView([vehiclePos.lat, vehiclePos.lng], isNavigating ? Math.max(16, defaultZoom) : defaultZoom, {
       animate: true,
     });
-  }, [recenterSignal, defaultZoom]);
+  }, [recenterSignal, defaultZoom, isNavigating]);
 
   // Render search result pins & selected place pin
   useEffect(() => {
@@ -373,7 +397,7 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
       const pinSize = isSelected ? 34 : 26;
 
       const pinHtml = `
-        <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);cursor:pointer;">
+        <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%) rotate(var(--map-counter-rot, 0deg));transform-origin:50% 100%;cursor:pointer;">
           <div style="width:${pinSize}px;height:${pinSize}px;border-radius:9999px;background:${pinColor};border:2.5px solid #FFFFFF;box-shadow:0 4px 14px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;">
             <div style="width:8px;height:8px;border-radius:9999px;background:#FFFFFF;"></div>
           </div>
@@ -444,9 +468,9 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     }
   }, [activeRoute, isNavigating]);
 
-  // Expose zoom helpers via custom events on container
+  // Expose zoom helpers via custom events on stage
   useEffect(() => {
-    const el = containerRef.current;
+    const el = stageRef.current;
     if (!el) return;
     const onZoomIn = () => mapRef.current?.zoomIn();
     const onZoomOut = () => mapRef.current?.zoomOut();
@@ -458,5 +482,19 @@ export const NavigationMap: React.FC<NavigationMapProps> = ({
     };
   }, []);
 
-  return <div ref={containerRef} id="velocenav-map-root" className="h-full w-full relative z-0" />;
+  return (
+    <div
+      ref={stageRef}
+      id="velocenav-map-root"
+      className="h-full w-full relative overflow-hidden z-0 bg-[#EEF2F7] dark:bg-[#0B0E14]"
+    >
+      <div
+        ref={containerRef}
+        className="absolute -inset-[28%] w-[156%] h-[156%] transition-transform duration-300 ease-out origin-center"
+      />
+      <div className="pointer-events-none absolute bottom-1 right-2 z-10 text-[10px] px-1.5 py-0.5 rounded bg-white/70 dark:bg-[#0B0E14]/70 text-slate-600 dark:text-slate-400">
+        © OpenStreetMap · CARTO
+      </div>
+    </div>
+  );
 };
